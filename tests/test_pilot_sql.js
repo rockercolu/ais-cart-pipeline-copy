@@ -57,8 +57,15 @@ const OWNER='11111111-1111-4111-8111-111111111111', OTHER='22222222-2222-4222-82
  await db.exec(`set role authenticated; select set_config('request.jwt.claim.sub','${OTHER}',false);`);
  ok('RLS hides another account history',(await q('select * from pilot_checks')).rows.length===0);
  ok('RLS hides another inventory',(await q('select * from pilot_inventory')).rows.length===0);
+ await assert.rejects(()=>q('update pilot_accounts set credits=999'));
+ ok('Signed-in clients cannot change credits',true);
+ await assert.rejects(()=>q('select pilot_fulfill_order($1,$2,500,\'usd\')',['cs_test_sql',OWNER]));
+ ok('Signed-in clients cannot call billing functions',true);
  ok('RLS hides another account objects',(await q('select * from pilot_objects')).rows.length===1 && (await row('select object_key from pilot_objects')).object_key==='other-object');
  await db.exec(`select set_config('request.jwt.claim.sub','${OWNER}',false);`);
+ ok('Owner can read own result',(await q('select * from pilot_checks')).rows.length===1);
+ await q('delete from pilot_checks where id=$1',[id]);
+ ok('Owner can delete own saved result',(await q('select * from pilot_checks')).rows.length===0);
  ok('Owner can read own objects',(await q('select * from pilot_objects')).rows.length===1);
  await assert.rejects(()=>q('insert into pilot_objects(user_id,object_key,parent_story,title,object_type) values($1,$2,$3,$4,$5)',[OWNER,'client-write','parent','Client write','video']));
  await assert.rejects(()=>q('update pilot_objects set title=$1 where object_key=$2',['Changed','owner-object']));
