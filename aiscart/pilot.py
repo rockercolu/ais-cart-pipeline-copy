@@ -168,6 +168,12 @@ def handle(method,action,headers,raw):
             return response(200,{'signedOut':True})
         user,token,new_cookie=identity(headers);uid=user['id']
         if new_cookie:response_headers['Set-Cookie']=new_cookie
+        # A page sends the account it is showing. If the cookie now belongs to someone else (another tab
+        # signed in as a different account), refuse rather than write to or charge the wrong account. This
+        # value is only ever used to refuse; the cookie stays the sole source of identity.
+        expected=body.get('expectedUserId')
+        if expected is not None and expected!=uid:
+            raise PilotError(409,'account_changed','You are signed in as a different account in another tab. Refresh this page before continuing.')
         if action=='session':
             # First authenticated session provisions a zero-credit account without manual SQL.
             sb('/rest/v1/pilot_accounts?on_conflict=user_id','POST',{'user_id':uid},privileged=True,prefer='resolution=ignore-duplicates,return=minimal')
@@ -177,11 +183,12 @@ def handle(method,action,headers,raw):
         if action=='inventory':
             if method=='GET':
                 rows=sb('/rest/v1/pilot_inventory?user_id=eq.'+uid+'&select=tools,revision',token=token)
-                return response(200,rows[0] if rows else {'tools':[],'revision':0})
+                return response(200,{**(rows[0] if rows else {'tools':[],'revision':0}),'userId':uid})
             tools=body.get('tools');revision=body.get('revision')
             if not isinstance(tools,list) or len(tools)>30 or any(not isinstance(t,str) or not t.strip() or len(t)>60 for t in tools) or type(revision)!=int or revision<0:
                 raise PilotError(400,'invalid_inventory','Use up to 30 tool names and the current inventory revision.')
-            return response(200,rpc('pilot_set_inventory',{'p_user':uid,'p_tools':list(dict.fromkeys(t.strip() for t in tools)),'p_revision':revision}))
+            saved=rpc('pilot_set_inventory',{'p_user':uid,'p_tools':list(dict.fromkeys(t.strip() for t in tools)),'p_revision':revision})
+            return response(200,{**saved,'userId':uid})
         if action=='history':
             if method=='DELETE':
                 record=valid_id(body.get('id'))

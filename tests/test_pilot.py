@@ -128,6 +128,14 @@ with patch.dict(os.environ,ENV,clear=True):
   check('Save inventory uses authenticated identity',call('inventory','PUT',{'tools':['Canva','ElevenLabs'],'revision':0,'userId':OTHER})[2]['tools']==['Canva','ElevenLabs'] and OWNER in provider.inventory and OTHER not in provider.inventory)
   check('Stale inventory update conflicts',call('inventory','PUT',{'tools':['Wrong'],'revision':0})[0]==409)
   check('Another session retrieves persisted inventory',call('inventory')[2]['revision']==1)
+  # A page acting for one account while the cookie now belongs to another (switched in another tab) is refused.
+  check('Inventory responses say which account they belong to',call('inventory')[2]['userId']==OWNER)
+  before=json.dumps(provider.inventory,sort_keys=True)
+  status,_,data=call('inventory','PUT',{'tools':['Wrong account'],'revision':1,'expectedUserId':OTHER})
+  check('Saving tools for a different account than the cookie is refused, with nothing written',
+        status==409 and data['error']['code']=='account_changed' and json.dumps(provider.inventory,sort_keys=True)==before)
+  status,_,data=call('inventory','PUT',{'tools':['Canva','ElevenLabs'],'revision':1,'expectedUserId':OWNER})
+  check('Saving tools for the signed-in account still works and names it',status==200 and data['userId']==OWNER and data['revision']==2)
   checkout_id=str(uuid.uuid4());status,_,data=call('checkout','POST',{'requestId':checkout_id,'amount':1,'credits':999})
   sid=next(iter(provider.sessions));check('Checkout uses server offer and grants no credits',status==200 and provider.balances.get(OWNER,0)==0)
   call('checkout','POST',{'requestId':checkout_id});check('Checkout request id is idempotent',len(provider.sessions)==1)
@@ -156,6 +164,12 @@ with patch.dict(os.environ,ENV,clear=True):
   call('analyze','POST',body)
   check('Earlier request remains idempotent',provider.balances[OWNER]==8)
   check('Same request id cannot refer to a different question',call('analyze','POST',{**body,'question':'Different question'})[0]==409 and provider.balances[OWNER]==8)
+  status,_,data=call('analyze','POST',{**body,'requestId':str(uuid.uuid4()),'question':'Switched account','expectedUserId':OTHER})
+  check('A paid check for a different account than the cookie is refused before any credit is spent',
+        status==409 and data['error']['code']=='account_changed' and provider.balances[OWNER]==8)
+  check('Checkout for a different account than the cookie is refused',call('checkout','POST',{'requestId':str(uuid.uuid4()),'expectedUserId':OTHER})[2]['error']['code']=='account_changed')
+  call('history','DELETE',{'id':rid,'expectedUserId':OTHER})
+  check('Deleting history for a different account than the cookie is refused',rid in provider.history)
   check('Other account cannot read saved history',call('history',who='other')[2]['checks']==[])
   call('history','DELETE',{'id':rid},who='other');check('Other account cannot delete saved check',rid in provider.history)
   with patch('aiscart.analyze.analyze',side_effect=RuntimeError('fake provider failure')):

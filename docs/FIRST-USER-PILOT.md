@@ -78,7 +78,8 @@ LuMATH's go/no-go assessment of commit `76664ea` listed five fixes before wider 
 | 8 | LuMATH's payment integration tests live in `tests/payment-integration/` and run in CI (`.github/workflows/payment-tests.yml`) on a real Postgres 16: race tests, signed webhook cases, two negative controls, and a race test for the ad limit. |
 | 7 | A signed-out check on the main page asks the visitor to sign in to the pilot instead of asking for an access token. |
 | 11 | The pilot ad check stays free but is limited in the database: `PILOT_AD_LIMIT_PER_HOUR` per user (default 60) and `PILOT_AD_LIMIT_PER_DAY` for all users together (default 500). Needs `migrations/003_ad_usage_limit.sql`. |
-| 13 | A browser tool list loaded from or saved to an account remembers that account. Another account never sees it, and signing out clears it. A list typed while signed out is kept. |
+| 13 | A browser tool list loaded from or saved to an account remembers that account. Another account never sees it, and signing out clears it. A list typed while signed out is kept. The main page holds an account's list until the session confirms that account, compares against the owner captured at page load, and goes read-only if another tab changes the stored list. |
+| 13 (follow-up) | Requests that change account data (saving tools, paid checks, checkout, deleting a saved check) send `expectedUserId`. If the session cookie now belongs to a different account, the server refuses with 409 `account_changed` instead of acting for the wrong account. Inventory responses include `userId`. |
 
 **Deploy order.** Run `migrations/003_ad_usage_limit.sql` in the Supabase SQL editor before deploying this branch. Until it exists, the ad check fails closed (503) rather than running without a limit. The migration is safe to run more than once.
 

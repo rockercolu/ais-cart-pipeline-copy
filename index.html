@@ -585,7 +585,7 @@ $("go").onclick = async () => {
     if(paid && state.image.length>4100000)throw new Error('This pilot accepts screenshots under 3 MB.');
     if(paid && !paidCheckRequestId)paidCheckRequestId=crypto.randomUUID();
     const endpoint=paid?'/api/pilot?action=analyze':'/api/analyze';
-    let payload=paid?{requestId:paidCheckRequestId,image:state.image,question}:
+    let payload=paid?{requestId:paidCheckRequestId,image:state.image,question,expectedUserId:pilotUserId}:
       {image:state.image,question,review:$("review").value};
     let resp = await fetch(endpoint, {method: "POST", headers, signal: controller.signal,
       credentials:'same-origin',body:JSON.stringify(payload)});
@@ -668,11 +668,34 @@ function readStoredOwned() {
 // that same account is signed in. A slow or failed check never shows it to whoever is at this browser.
 // The owner and the list are captured together here, because another tab can change shared storage
 // while the check is running; the result is compared with this captured owner, never re-read.
-let owned = [], ownedHeld = null;
+// ownedPageOwner is whose list this page is showing ("" for a list typed while signed out).
+let owned = [], ownedHeld = null, ownedPageOwner = "";
 { const stored = readStoredOwned(); if (stored.owner) ownedHeld = stored; else owned = stored.tools; }
-function saveOwned() { if (ownedHeld) return; try { localStorage.setItem(OWNED_KEY, JSON.stringify(owned)); } catch (e) {} }
-function showOwned(tools) { owned = tools; renderOwned(); updateStaleNotes(); }
-function clearAccountOwned() { ownedHeld = null; owned = []; saveOwned(); setOwnedOwner(""); renderOwned(); updateStaleNotes(); }
+function writeOwned() { try { localStorage.setItem(OWNED_KEY, JSON.stringify(owned)); } catch (e) {} }
+// Edits only ever write over the list this page is showing. If another tab has since stored a list for a
+// different owner, stop and ask for a refresh instead of overwriting it under the wrong name.
+function saveOwned() {
+  if (ownedHeld) return;
+  if (ownedOwner() !== ownedPageOwner) { holdForOtherTab(); return; }
+  writeOwned();
+}
+function holdForOtherTab() {
+  ownedHeld = {owner: ownedOwner(), tools: []}; owned = [];
+  holdMessage("Your saved tools changed in another tab. Refresh to see the right list.");
+  renderOwned(); updateStaleNotes();
+}
+function showOwned(tools, owner) { owned = tools; ownedPageOwner = owner; renderOwned(); updateStaleNotes(); }
+// Make this page's list the stored list for an owner, e.g. after loading it from or saving it to an account.
+function adoptOwned(tools, owner) { ownedHeld = null; owned = tools; ownedPageOwner = owner; setOwnedOwner(owner); writeOwned(); renderOwned(); updateStaleNotes(); }
+function clearAccountOwned() { adoptOwned([], ""); }
+// Another tab changed the stored list. The same owner editing elsewhere is shown here too; anything else
+// makes this page read-only until a refresh. While held, the session check decides instead.
+if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("storage", e => {
+  if (e.key !== null && e.key !== OWNED_KEY && e.key !== OWNED_OWNER_KEY) return;
+  if (ownedHeld) return;
+  const now = readStoredOwned();
+  if (now.owner === ownedPageOwner) showOwned(now.tools, ownedPageOwner); else holdForOtherTab();
+});
 // Called once the session says which account is signed in. Returns "cleared" when an earlier account's
 // list was removed from this browser.
 function settleOwnedForAccount(uid) {
@@ -680,11 +703,11 @@ function settleOwnedForAccount(uid) {
   if (ownedHeld) {
     const held = ownedHeld; ownedHeld = null;
     if (held.owner === uid) {
-      showOwned(held.tools);
-      if (now.owner !== uid) { saveOwned(); setOwnedOwner(uid); }   // keep storage in step with what is shown
+      // Confirmed. Show the newest list stored for this same account, or put the captured one back.
+      if (now.owner === uid) showOwned(now.tools, uid); else adoptOwned(held.tools, uid);
       return "kept";
     }
-    if (!now.owner || now.owner === uid) { showOwned(now.tools); return "kept"; }   // another tab already left this account's list
+    if (!now.owner || now.owner === uid) { showOwned(now.tools, now.owner); return "kept"; }   // another tab already left this account's list
     if (now.owner === held.owner) { clearAccountOwned(); return "cleared"; }
     // Another tab stored a third account's list mid-check: show nothing and keep the page read-only.
     ownedHeld = {owner: now.owner, tools: []};
@@ -693,7 +716,7 @@ function settleOwnedForAccount(uid) {
     return "held";
   }
   if (now.owner && now.owner !== uid) { clearAccountOwned(); return "cleared"; }
-  if (now.owner === uid) showOwned(now.tools);
+  if (now.owner === uid) showOwned(now.tools, uid);
   return "kept";
 }
 function holdMessage(text) { $("ownedHold").textContent = text; }
@@ -1160,16 +1183,20 @@ async function refreshPilotOverview(){
 $('pilotRefresh').onclick=refreshPilotOverview;
 $('pilotSyncTools').onclick=async()=>{
  try{
-  const result=await pilotApi('inventory','PUT',{tools:owned,revision:pilotInventoryRevision});
-  pilotInventoryRevision=result.revision;setOwnedOwner(pilotUserId);
+  if(ownedHeld||!pilotUserId){$('pilotSyncStatus').textContent='Refresh your account before saving tools.';return;}
+  const result=await pilotApi('inventory','PUT',{tools:owned,revision:pilotInventoryRevision,expectedUserId:pilotUserId});
+  pilotInventoryRevision=result.revision;adoptOwned(result.tools||owned,pilotUserId);
   $('pilotSyncStatus').textContent='Saved '+result.tools.length+' tools to your account.';
  }catch(error){$('pilotSyncStatus').textContent=error.message+' Refresh account before retrying.';}
 };
 $('pilotLoadTools').onclick=async()=>{
  try{
   const data=await pilotApi('inventory');
-  pilotInventoryRevision=data.revision;owned=data.tools||[];
-  saveOwned();setOwnedOwner(pilotUserId);renderOwned();updateStaleNotes();
+  if(!pilotUserId||data.userId!==pilotUserId){   // another tab signed in as someone else since this page last checked
+   $('pilotSyncStatus').textContent='You signed in as a different account in another tab. Refreshing your account…';
+   await refreshPilotOverview();return;
+  }
+  pilotInventoryRevision=data.revision;adoptOwned(data.tools||[],pilotUserId);
   $('pilotSyncStatus').textContent='Loaded '+owned.length+' saved tools into your recommendations.';
  }catch(error){$('pilotSyncStatus').textContent=error.message;}
 };

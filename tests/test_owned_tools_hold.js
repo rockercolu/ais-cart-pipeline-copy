@@ -25,18 +25,23 @@ function openPage(saved, owner) {
   };
   const storage = new Map([['aiscart-owned-tools', JSON.stringify(saved)]]);
   if (owner !== undefined) storage.set('aiscart-owned-tools-owner', owner);
-  const page = {element, storage, posted: [], session: null};
+  const page = {element, storage, posted: [], session: null, sessionCalls: 0, puts: [], storageHandler: null,
+    inventory: () => reply(200, {tools: [], revision: 1})};
   const ctx = vm.createContext({
     document: {getElementById: element, querySelectorAll() { return []; }, querySelector: element},
     localStorage: {getItem: k => (storage.has(k) ? storage.get(k) : null), setItem: (k, v) => storage.set(k, String(v))},
     sessionStorage: {getItem() { return null; }, setItem() {}},
     location: {search: ''}, URLSearchParams, AbortController,
     matchMedia: () => ({matches: false}), console, setInterval, clearInterval, setTimeout, clearTimeout,
+    window: {addEventListener: (type, fn) => { if (type === 'storage') page.storageHandler = fn; }},
     fetch: (url, options) => {
       if (url === '/api/health') return Promise.resolve(reply(200, {mode: 'mock'}));
       if (url === '/api/recommend' && !options) return Promise.resolve(reply(200, {tools: ['Canva']}));
-      if (url === '/api/pilot?action=session') return new Promise((resolve, reject) => { page.session = {resolve, reject}; });
-      if (url.startsWith('/api/pilot?action=inventory')) return Promise.resolve(reply(200, {tools: [], revision: 1}));
+      if (url === '/api/pilot?action=session') { page.sessionCalls++; return new Promise((resolve, reject) => { page.session = {resolve, reject}; }); }
+      if (url.startsWith('/api/pilot?action=inventory')) {
+        if (options && options.method === 'PUT') page.puts.push(JSON.parse(options.body));
+        return Promise.resolve(page.inventory(options));
+      }
       if (url.startsWith('/api/pilot?action=history')) return Promise.resolve(reply(200, {checks: []}));
       if (options && options.body) page.posted.push(JSON.parse(options.body));
       return new Promise(() => {});   // analysis requests stay open; only the request body matters here
@@ -182,5 +187,76 @@ const signedInAs = id => reply(200, {user: {id, email: 'tester@example.test'}, c
   assert.deepEqual(JSON.parse(page.storage.get('aiscart-owned-tools')), []);
   assert.equal(page.storage.get('aiscart-owned-tools-owner'), '');
 
-  console.log('PASS account tool list held until the session confirms the owner: slow, failed, other-account, same-account, signed-out, unowned and storage-changed-mid-check cases');
+  // 9. After the page has settled, another tab changes the stored list.
+  const settledAs = async (saved, owner, uid) => {
+    const p = openPage(saved, owner); await tick();
+    p.session.resolve(signedInAs(uid)); await tick(); await tick();
+    return p;
+  };
+  // 9a. Another tab stores B's list while this page shows A's: the page goes read-only and never writes.
+  page = await settledAs(['Descript'], A, A);
+  assert.match(page.shown(), /Descript/);
+  otherTab(page, B, ['Runway']);
+  assert.equal(typeof page.storageHandler, 'function', 'the page must listen for tool-list changes in other tabs');
+  page.storageHandler({key: 'aiscart-owned-tools-owner'});
+  assert.equal(page.shown(), '');
+  assert.equal(page.element('ownedInput').disabled, true);
+  assert.match(page.element('ownedHold').textContent, /changed in another tab/);
+  page.element('ownedInput').value = 'Notion'; page.element('ownedForm').onsubmit({preventDefault() {}});
+  assert.deepEqual(JSON.parse(page.storage.get('aiscart-owned-tools')), ['Runway'], "B's list is never overwritten from A's page");
+
+  // 9b. The storage event is missed, and the person adds a tool: the write is refused, not mislabelled.
+  page = await settledAs(['Descript'], A, A);
+  otherTab(page, B, ['Runway']);
+  page.element('ownedInput').value = 'Notion'; page.element('ownedForm').onsubmit({preventDefault() {}});
+  assert.deepEqual(JSON.parse(page.storage.get('aiscart-owned-tools')), ['Runway']);
+  assert.equal(page.storage.get('aiscart-owned-tools-owner'), B);
+  assert.equal(page.element('ownedInput').disabled, true);
+
+  // 9c. The same account edits its list in another tab: this page follows it and stays editable.
+  page = await settledAs(['Descript'], A, A);
+  otherTab(page, A, ['Descript', 'Notion']);
+  page.storageHandler({key: 'aiscart-owned-tools'});
+  assert.match(page.shown(), /Notion/);
+  assert.equal(page.element('ownedInput').disabled, false);
+
+  // 9d. A list typed while signed out, then another tab loads an account's list: read-only, nothing overwritten.
+  page = openPage(['Notion'], undefined); await tick();
+  otherTab(page, A, ['Descript']);
+  page.storageHandler({key: 'aiscart-owned-tools'});
+  assert.equal(page.shown(), '');
+  page.element('ownedInput').value = 'Figma'; page.element('ownedForm').onsubmit({preventDefault() {}});
+  assert.deepEqual(JSON.parse(page.storage.get('aiscart-owned-tools')), ['Descript']);
+
+  // 10. "Load account tools" after another tab signed in as someone else: the answer is for B, so it is not
+  //     stored as A's list, and the page re-checks the account instead.
+  page = await settledAs(['Descript'], A, A);
+  page.inventory = () => reply(200, {tools: ['Runway'], revision: 4, userId: B});
+  const calls = page.sessionCalls;
+  page.element('pilotLoadTools').onclick();
+  await tick(); await tick();
+  assert.equal(page.storage.get('aiscart-owned-tools-owner'), A, "B's tools are never stored under A's name");
+  assert.deepEqual(JSON.parse(page.storage.get('aiscart-owned-tools')), ['Descript']);
+  assert.doesNotMatch(page.shown(), /Runway/);
+  assert.equal(page.sessionCalls, calls + 1, 'the page re-checks which account is signed in');
+  assert.match(page.element('pilotSyncStatus').textContent, /different account/);
+
+  // 10b. "Load account tools" for the same account adopts the list for that account.
+  page = await settledAs(['Descript'], A, A);
+  page.inventory = () => reply(200, {tools: ['Canva', 'Runway'], revision: 4, userId: A});
+  page.element('pilotLoadTools').onclick();
+  await tick(); await tick();
+  assert.match(page.shown(), /Runway/);
+  assert.equal(page.storage.get('aiscart-owned-tools-owner'), A);
+
+  // 11. "Save browser tools to account" says which account it is saving for, so the server can refuse a switch.
+  page = await settledAs(['Descript'], A, A);
+  page.inventory = () => reply(409, {error: {code: 'account_changed', message: 'You are signed in as a different account in another tab. Refresh this page before continuing.'}});
+  page.element('pilotSyncTools').onclick();
+  await tick(); await tick();
+  assert.equal(page.puts.at(-1).expectedUserId, A);
+  assert.match(page.element('pilotSyncStatus').textContent, /different account/);
+  assert.equal(page.storage.get('aiscart-owned-tools-owner'), A);
+
+  console.log('PASS account tool list held until the session confirms the owner: slow, failed, other-account, same-account, signed-out, unowned, storage-changed-mid-check, other-tab-after-settle, stale load and save-for-account cases');
 })().catch(err => { console.error(err); process.exitCode = 1; });
