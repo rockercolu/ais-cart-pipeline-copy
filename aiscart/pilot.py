@@ -194,7 +194,7 @@ def handle(method,action,headers,raw):
                 record=valid_id(body.get('id'))
                 sb('/rest/v1/pilot_checks?id=eq.'+record+'&user_id=eq.'+uid,'DELETE',token=token,prefer='return=representation')
                 return response(200,{'deleted':True})
-            return response(200,{'checks':sb('/rest/v1/pilot_checks?user_id=eq.'+uid+'&select=id,question,result,created_at&order=created_at.desc&limit=30',token=token)})
+            return response(200,{'checks':sb('/rest/v1/pilot_checks?user_id=eq.'+uid+'&select=id,question,result,created_at&order=created_at.desc&limit=30',token=token),'userId':uid})
         if action=='checkout':return response(200,checkout(uid,valid_id(body.get('requestId'))))
         if action=='ad':
             from .web import _decode_image

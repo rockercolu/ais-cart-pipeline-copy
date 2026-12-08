@@ -21,7 +21,7 @@ async function refresh(retried=false){
  const run=sessionRun,seq=++refreshSeq;   // only the newest refresh may change the page
  try{const session=await api('session');const saved=await api('inventory');const recent=await api('history');
   if(run!==sessionRun||seq!==refreshSeq)return;
-  if(saved.userId!==session.user?.id){if(!retried)return refresh(true);message('Your account changed in another tab. Refresh this page.');return;}
+  if(saved.userId!==session.user?.id||recent.userId!==session.user?.id){if(!retried)return refresh(true);message('Your account changed in another tab. Refresh this page.');return;}
   account=session;inventory=saved.tools;revision=saved.revision;$('tools').value=inventory.join('\n');history=recent.checks;renderHistory();}
  catch(error){if(run!==sessionRun||seq!==refreshSeq)return;if(error.status!==401)message(error.message);account=null;}
  showAccount();

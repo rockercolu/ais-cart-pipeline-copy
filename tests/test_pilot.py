@@ -170,6 +170,7 @@ with patch.dict(os.environ,ENV,clear=True):
   check('Checkout for a different account than the cookie is refused',call('checkout','POST',{'requestId':str(uuid.uuid4()),'expectedUserId':OTHER})[2]['error']['code']=='account_changed')
   call('history','DELETE',{'id':rid,'expectedUserId':OTHER})
   check('Deleting history for a different account than the cookie is refused',rid in provider.history)
+  check('History responses say which account they belong to',call('history')[2]['userId']==OWNER and call('history',who='other')[2]['userId']!=OWNER)
   check('Other account cannot read saved history',call('history',who='other')[2]['checks']==[])
   call('history','DELETE',{'id':rid},who='other');check('Other account cannot delete saved check',rid in provider.history)
   with patch('aiscart.analyze.analyze',side_effect=RuntimeError('fake provider failure')):

@@ -1059,9 +1059,11 @@ $("goAd").onclick = async () => {
         return;
       }
       const x = data.extraction || {};
+      const adUser = pilotUserId;
       const accountInventory = await pilotApi("inventory");
       if (run !== state.run) return;
-      const inventory = accountInventory.tools || [];
+      // Use the account's tools only if they belong to the account this page shows.
+      const inventory = (adUser && accountInventory.userId === adUser && pilotUserId === adUser) ? (accountInventory.tools || []) : [];
       const fixture = /simulated[_ -]ad|test[_ -]fixture/i.test($("adPicked").textContent || "") || /simulated test ad|not a real offer/i.test(JSON.stringify(x));
       const outreach = /prospects?|lead generation|qualified leads|outreach/i.test(goal+" "+(x.claims||[]).map(c=>c.text).join(" "));
       const researchTools = inventory.filter(t=>/^(ChatGPT|Gemini|Claude)$/i.test(t));
@@ -1161,7 +1163,7 @@ async function refreshPilotOverview(retried=false){
   $('pilotEmail').textContent=account.user.email||'Signed in';
   const [inventory,history]=await Promise.all([pilotApi('inventory'),pilotApi('history')]);
   if(seq!==pilotRefreshSeq)return;
-  if(inventory.userId!==pilotUserId){   // the cookie changed between the session and these requests (another tab)
+  if(inventory.userId!==pilotUserId||history.userId!==pilotUserId){   // the cookie changed between the session and these requests (another tab)
    if(!retried)return refreshPilotOverview(true);
    $('pilotAccountStatus').textContent='Your account changed in another tab. Refresh this page.';return;
   }

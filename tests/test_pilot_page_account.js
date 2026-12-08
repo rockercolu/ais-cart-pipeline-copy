@@ -50,7 +50,7 @@ async function signedIn(uid, tools) {
     offer: {name: 'Pack', credits: 10, amount: 500, currency: 'usd'}}));
   (await page.next('session')).resolve(session(uid));
   (await page.next('inventory')).resolve(reply(200, {tools, revision: 1, userId: uid}));
-  (await page.next('history')).resolve(reply(200, {checks: []}));
+  (await page.next('history')).resolve(reply(200, {checks: [], userId: uid}));
   await tick();
   assert.equal(page.run('account && account.user.id'), uid);
   return page;
@@ -67,7 +67,7 @@ async function signedIn(uid, tools) {
   page.element('refresh').onclick();   // meanwhile a refresh finds B signed in (switched in another tab)
   (await page.next('session')).resolve(session(B));
   (await page.next('inventory')).resolve(reply(200, {tools: ['Runway'], revision: 9, userId: B}));
-  (await page.next('history')).resolve(reply(200, {checks: []}));
+  (await page.next('history')).resolve(reply(200, {checks: [], userId: B}));
   await tick();
   assert.equal(page.run('account.user.id'), B);
   save.resolve(reply(200, {tools: ['Descript', 'Notion'], revision: 2, userId: A}));
@@ -93,11 +93,11 @@ async function signedIn(uid, tools) {
   page.element('refresh').onclick();
   (await page.next('session')).resolve(session(B));
   (await page.next('inventory')).resolve(reply(200, {tools: ['Runway'], revision: 9, userId: B}));
-  (await page.next('history')).resolve(reply(200, {checks: []}));
+  (await page.next('history')).resolve(reply(200, {checks: [], userId: B}));
   await tick();
   olderSession.resolve(session(A));
   (await page.next('inventory')).resolve(reply(200, {tools: ['Descript'], revision: 1, userId: A}));
-  (await page.next('history')).resolve(reply(200, {checks: []}));
+  (await page.next('history')).resolve(reply(200, {checks: [], userId: A}));
   await tick();
   assert.equal(page.run('account.user.id'), B, 'an older, slower refresh must not switch the page back');
   assert.equal(page.element('tools').value, 'Runway');
@@ -107,13 +107,25 @@ async function signedIn(uid, tools) {
   page.element('refresh').onclick();
   (await page.next('session')).resolve(session(A));
   (await page.next('inventory')).resolve(reply(200, {tools: ['Runway'], revision: 9, userId: B}));
-  (await page.next('history')).resolve(reply(200, {checks: []}));
+  (await page.next('history')).resolve(reply(200, {checks: [], userId: B}));
   (await page.next('session')).resolve(session(B));
   (await page.next('inventory')).resolve(reply(200, {tools: ['Runway'], revision: 9, userId: B}));
-  (await page.next('history')).resolve(reply(200, {checks: []}));
+  (await page.next('history')).resolve(reply(200, {checks: [], userId: B}));
   await tick();
   assert.equal(page.run('account.user.id'), B);
   assert.equal(page.element('tools').value, 'Runway', "B's tools are never shown under A's account");
 
-  console.log('PASS pilot.html applies answers only for the account that asked: pending save, overlapping refresh and mid-refresh account change');
+  // 5. Saved checks stay with the account shown: a history answer for another account is never rendered.
+  page = await signedIn(A, ['Descript']);
+  page.element('refresh').onclick();
+  (await page.next('session')).resolve(session(A));
+  (await page.next('inventory')).resolve(reply(200, {tools: ['Descript'], revision: 1, userId: A}));
+  (await page.next('history')).resolve(reply(200, {checks: [{id: 'b1', question: 'B private question', result: {}}], userId: B}));
+  (await page.next('session')).resolve(session(A));
+  (await page.next('inventory')).resolve(reply(200, {tools: ['Descript'], revision: 1, userId: A}));
+  (await page.next('history')).resolve(reply(200, {checks: [{id: 'a1', question: 'A own question', result: {}}], userId: A}));
+  await tick();
+  assert.equal(page.run('JSON.stringify(history.map(c => c.question))'), JSON.stringify(['A own question']), "B's saved checks are never kept under A");
+
+  console.log('PASS pilot.html applies answers only for the account that asked: pending save, overlapping refresh, mid-refresh account change and history for another account');
 })().catch(err => { console.error(err); process.exitCode = 1; });

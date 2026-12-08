@@ -27,7 +27,8 @@ function openPage(saved, owner) {
   if (owner !== undefined) storage.set('aiscart-owned-tools-owner', owner);
   // page.who is the account the fake server's cookie belongs to; inventory answers for that account.
   const page = {element, storage, posted: [], session: null, sessions: [], sessionCalls: 0, puts: [], storageHandler: null, who: '',
-    inventory: () => reply(200, {tools: [], revision: 1, userId: page.who})};
+    inventory: () => reply(200, {tools: [], revision: 1, userId: page.who}),
+    history: () => reply(200, {checks: [], userId: page.who})};
   const ctx = vm.createContext({
     document: {getElementById: element, querySelectorAll() { return []; }, querySelector: element},
     localStorage: {getItem: k => (storage.has(k) ? storage.get(k) : null), setItem: (k, v) => storage.set(k, String(v))},
@@ -49,7 +50,7 @@ function openPage(saved, owner) {
         if (options && options.method === 'PUT') page.puts.push(JSON.parse(options.body));
         return Promise.resolve(page.inventory(options));
       }
-      if (url.startsWith('/api/pilot?action=history')) return Promise.resolve(reply(200, {checks: []}));
+      if (url.startsWith('/api/pilot?action=history')) return Promise.resolve(page.history(options));
       if (options && options.body) page.posted.push(JSON.parse(options.body));
       return new Promise(() => {});   // analysis requests stay open; only the request body matters here
     },
@@ -336,5 +337,32 @@ const signedInAs = id => reply(200, {user: {id, email: 'tester@example.test'}, c
   await tick(); await tick(); await tick();
   assert.match(page.element('pilotAccountStatus').textContent, /changed in another tab/);
 
+  // 16. Saved checks stay with the account shown: a history answer for another account is never rendered.
+  page = await settledAs([], A, A);
+  const bCheck = {id: 'b1', question: 'B private question', created_at: '2026-12-08T10:00:00Z', result: {verdict: {decision: 'WAIT', headline: 'B private headline'}}};
+  const aCheck = {id: 'a1', question: 'A own question', created_at: '2026-12-08T09:00:00Z', result: {verdict: {decision: 'BUY', headline: 'A own headline'}}};
+  let historyCalls = 0;
+  page.history = () => (++historyCalls === 1) ? reply(200, {checks: [bCheck], userId: B}) : reply(200, {checks: [aCheck], userId: page.who});
+  const before16 = page.sessionCalls;
+  page.element('pilotRefresh').onclick(); await tick();
+  page.session.resolve(signedInAs(A));
+  await tick(); await tick(); await tick();
+  assert.doesNotMatch(page.element('pilotHistory').innerHTML, /B private/, "B's saved checks are never shown under A");
+  assert.equal(page.sessionCalls, before16 + 2, 'a history answer for another account triggers one more check');
+  page.session.resolve(signedInAs(A));
+  await tick(); await tick(); await tick();
+  assert.match(page.element('pilotHistory').innerHTML, /A own question/);
+  assert.doesNotMatch(page.element('pilotHistory').innerHTML, /B private/);
+
+  // 16b. If history keeps answering for another account, the page says so and still shows none of it.
+  page = await settledAs([], A, A);
+  page.history = () => reply(200, {checks: [bCheck], userId: B});
+  page.element('pilotRefresh').onclick(); await tick();
+  page.session.resolve(signedInAs(A)); await tick(); await tick(); await tick();
+  page.session.resolve(signedInAs(A)); await tick(); await tick(); await tick();
+  assert.doesNotMatch(page.element('pilotHistory').innerHTML, /B private/);
+  assert.match(page.element('pilotAccountStatus').textContent, /changed in another tab/);
+
+  console.log('PASS saved checks stay with the account shown (16, 16b)');
   console.log('PASS account tool list held until the session confirms the owner: slow, failed, other-account, same-account, signed-out, unowned, storage-changed-mid-check, other-tab-after-settle, stale load, save-for-account, account-changed-while-saving, account-changed-while-loading and overlapping-refresh cases');
 })().catch(err => { console.error(err); process.exitCode = 1; });
