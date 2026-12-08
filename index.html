@@ -351,11 +351,12 @@ footer a { color: inherit; }
         <summary>Tools you already have <span class="muted" id="ownedCount"></span></summary>
         <div class="owned-body">
           <p class="hint">We check these first, and flag a purchase that repeats one. Saved in this browser only.</p>
+          <p class="hint" id="ownedHold" role="status" hidden></p>
           <ul class="owned-list" id="ownedList" aria-label="Tools you already have"></ul>
           <form class="owned-form" id="ownedForm">
             <label for="ownedInput" hidden>Add a tool you have</label>
             <input id="ownedInput" type="text" list="toolNames" maxlength="60" autocomplete="off" placeholder="Add a tool, e.g. Canva">
-            <button type="submit">Add</button>
+            <button type="submit" id="ownedAdd">Add</button>
           </form>
           <datalist id="toolNames"></datalist>
         </div>
@@ -653,16 +654,31 @@ document.querySelector(".modes").onkeydown = e => {
 
 // ---------- Tools the shopper already has. Kept in this browser; the page works without storage. ----------
 const OWNED_KEY = "aiscart-owned-tools";
-let owned = [];
-try { owned = JSON.parse(localStorage.getItem(OWNED_KEY) || "[]").filter(x => typeof x === "string").slice(0, 30); } catch (e) { owned = []; }
-function saveOwned() { try { localStorage.setItem(OWNED_KEY, JSON.stringify(owned)); } catch (e) {} }
 // Which pilot account the browser list belongs to, once it has been loaded from or saved to one. A list
 // typed while signed out has no owner. Another account never sees an owned list (LuMATH finding 13).
 const OWNED_OWNER_KEY = "aiscart-owned-tools-owner";
 function ownedOwner() { try { return localStorage.getItem(OWNED_OWNER_KEY) || ""; } catch (e) { return ""; } }
 function setOwnedOwner(id) { try { localStorage.setItem(OWNED_OWNER_KEY, id || ""); } catch (e) {} }
-function clearAccountOwned() { owned = []; saveOwned(); setOwnedOwner(""); renderOwned(); updateStaleNotes(); }
+let owned = [], ownedHeld = null;
+{
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem(OWNED_KEY) || "[]").filter(x => typeof x === "string").slice(0, 30); } catch (e) { saved = []; }
+  // An account's list stays off the page, out of every request and read-only until the session check says
+  // that same account is signed in. A slow or failed check never shows it to whoever is at this browser.
+  if (ownedOwner()) ownedHeld = saved; else owned = saved;
+}
+function saveOwned() { if (ownedHeld) return; try { localStorage.setItem(OWNED_KEY, JSON.stringify(owned)); } catch (e) {} }
+function releaseHeldOwned() { if (!ownedHeld) return; owned = ownedHeld; ownedHeld = null; renderOwned(); updateStaleNotes(); }
+function clearAccountOwned() { ownedHeld = null; owned = []; saveOwned(); setOwnedOwner(""); renderOwned(); updateStaleNotes(); }
+function holdMessage(text) { $("ownedHold").textContent = text; }
 function renderOwned() {
+  $("ownedHold").hidden = !ownedHeld;
+  $("ownedInput").disabled = $("ownedAdd").disabled = !!ownedHeld;
+  if (ownedHeld) {
+    if (!$("ownedHold").textContent) holdMessage("Checking which account your saved tools belong to…");
+    $("ownedList").innerHTML = ""; $("ownedCount").textContent = "";
+    return;
+  }
   $("ownedList").innerHTML = owned.map((name, i) =>
     `<li>${esc(name)}<button type="button" data-remove="${i}" aria-label="Remove ${esc(name)}">×</button></li>`).join("");
   $("ownedCount").textContent = owned.length ? `(${owned.length})` : "";
@@ -672,6 +688,7 @@ function renderOwned() {
 }
 $("ownedForm").onsubmit = e => {
   e.preventDefault();
+  if (ownedHeld) return;
   const name = $("ownedInput").value.replace(/\s+/g, " ").trim().slice(0, 60);
   if (name && !owned.some(x => x.toLowerCase() === name.toLowerCase()) && owned.length < 30) { owned.push(name); saveOwned(); }
   $("ownedInput").value = "";
@@ -1085,6 +1102,7 @@ async function refreshPilotOverview(){
   const account=await pilotApi('session');
   pilotSignedIn=true;pilotUserId=account.user?.id||'';
   if(ownedOwner()&&ownedOwner()!==pilotUserId){clearAccountOwned();$('pilotSyncStatus').textContent='Cleared a tool list another account left in this browser.';}
+  else releaseHeldOwned();
   $('pilotAccountDetails').hidden=false;$('pilotGuest').hidden=true;
   $('pilotAccountStatus').textContent='Sandbox account connected · Updated '+new Date().toLocaleTimeString();
   $('pilotCredits').textContent=account.credits;
@@ -1108,7 +1126,10 @@ async function refreshPilotOverview(){
    if(ownedOwner())clearAccountOwned();   // signed out: an account's tools don't stay behind for the next person
    $('pilotAccountDetails').hidden=true;$('pilotGuest').hidden=false;
    $('pilotAccountStatus').textContent='Not signed in to the private pilot.';
-  }else $('pilotAccountStatus').textContent='Account unavailable: '+error.message;
+  }else{
+   $('pilotAccountStatus').textContent='Account unavailable: '+error.message;
+   if(ownedHeld)holdMessage("We couldn't confirm your account, so tools saved to an account stay hidden. Refresh to try again.");
+  }
  }
 }
 $('pilotRefresh').onclick=refreshPilotOverview;

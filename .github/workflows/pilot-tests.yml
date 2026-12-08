@@ -26,5 +26,6 @@ jobs:
           node-version: '22'
       - run: python tests/test_pilot.py
       - run: node tests/test_page_journeys.js
+      - run: node tests/test_owned_tools_hold.js
       - run: npm install --no-save --ignore-scripts
       - run: npm run test:pilot:sql
