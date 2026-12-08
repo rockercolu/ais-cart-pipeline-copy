@@ -1146,9 +1146,13 @@ async function pilotApi(action,method='GET',body){
  if(!response.ok)throw Object.assign(new Error(data.error?.message||'Account request failed'),{status:response.status});
  return data;
 }
-async function refreshPilotOverview(){
+// Only the newest refresh may change the page: an older, slower one must not switch it back to an earlier account.
+let pilotRefreshSeq=0;
+async function refreshPilotOverview(retried=false){
+ const seq=++pilotRefreshSeq;
  try{
   const account=await pilotApi('session');
+  if(seq!==pilotRefreshSeq)return;
   pilotSignedIn=true;pilotUserId=account.user?.id||'';
   if(settleOwnedForAccount(pilotUserId)==='cleared')$('pilotSyncStatus').textContent='Cleared a tool list another account left in this browser.';
   $('pilotAccountDetails').hidden=false;$('pilotGuest').hidden=true;
@@ -1156,6 +1160,11 @@ async function refreshPilotOverview(){
   $('pilotCredits').textContent=account.credits;
   $('pilotEmail').textContent=account.user.email||'Signed in';
   const [inventory,history]=await Promise.all([pilotApi('inventory'),pilotApi('history')]);
+  if(seq!==pilotRefreshSeq)return;
+  if(inventory.userId!==pilotUserId){   // the cookie changed between the session and these requests (another tab)
+   if(!retried)return refreshPilotOverview(true);
+   $('pilotAccountStatus').textContent='Your account changed in another tab. Refresh this page.';return;
+  }
   pilotInventoryRevision=inventory.revision;
   const checks=history.checks||[];
   $('pilotHistoryCount').textContent='('+checks.length+')';
@@ -1169,6 +1178,7 @@ async function refreshPilotOverview(){
     '</pre></details></article>';
   }).join('')||'<p>No saved checks yet.</p>';
  }catch(error){
+  if(seq!==pilotRefreshSeq)return;
   if(error.status===401){
    pilotSignedIn=false;pilotUserId='';
    if(ownedOwner())clearAccountOwned();   // signed out: an account's tools don't stay behind for the next person
@@ -1180,23 +1190,30 @@ async function refreshPilotOverview(){
   }
  }
 }
-$('pilotRefresh').onclick=refreshPilotOverview;
+$('pilotRefresh').onclick=()=>refreshPilotOverview();
 $('pilotSyncTools').onclick=async()=>{
  try{
   if(ownedHeld||!pilotUserId){$('pilotSyncStatus').textContent='Refresh your account before saving tools.';return;}
-  const result=await pilotApi('inventory','PUT',{tools:owned,revision:pilotInventoryRevision,expectedUserId:pilotUserId});
-  pilotInventoryRevision=result.revision;adoptOwned(result.tools||owned,pilotUserId);
+  // The answer belongs to the account that started the save. Apply it only if the page still shows that account.
+  const uid=pilotUserId;
+  const result=await pilotApi('inventory','PUT',{tools:owned,revision:pilotInventoryRevision,expectedUserId:uid});
+  if(result.userId!==uid||pilotUserId!==uid||ownedHeld){
+   $('pilotSyncStatus').textContent='Your account changed while saving, so this page was not updated. Refresh your account to see the right tools.';return;
+  }
+  pilotInventoryRevision=result.revision;adoptOwned(result.tools||owned,uid);
   $('pilotSyncStatus').textContent='Saved '+result.tools.length+' tools to your account.';
  }catch(error){$('pilotSyncStatus').textContent=error.message+' Refresh account before retrying.';}
 };
 $('pilotLoadTools').onclick=async()=>{
  try{
+  const uid=pilotUserId;
+  if(!uid||ownedHeld){$('pilotSyncStatus').textContent='Refresh your account before loading tools.';return;}
   const data=await pilotApi('inventory');
-  if(!pilotUserId||data.userId!==pilotUserId){   // another tab signed in as someone else since this page last checked
+  if(data.userId!==uid||pilotUserId!==uid){   // the account changed while loading, or another tab signed in as someone else
    $('pilotSyncStatus').textContent='You signed in as a different account in another tab. Refreshing your account…';
    await refreshPilotOverview();return;
   }
-  pilotInventoryRevision=data.revision;adoptOwned(data.tools||[],pilotUserId);
+  pilotInventoryRevision=data.revision;adoptOwned(data.tools||[],uid);
   $('pilotSyncStatus').textContent='Loaded '+owned.length+' saved tools into your recommendations.';
  }catch(error){$('pilotSyncStatus').textContent=error.message;}
 };

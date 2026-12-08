@@ -16,12 +16,14 @@ function showAccount(){
  $('checkoutHint').textContent=!setup.checkoutConfigured?'The sample offer is ready for review. Payment services still need connecting.':account?'Test payments only. Never enter a real card in a sandbox checkout.':'Sign in first so test credits reach your account.';
  if(account){$('who').textContent=account.user.email||'Signed in';$('credits').textContent=account.credits;$('analyze').disabled=account.credits<1;}
 }
-async function refresh(){
- const run=sessionRun;
+let refreshSeq=0;
+async function refresh(retried=false){
+ const run=sessionRun,seq=++refreshSeq;   // only the newest refresh may change the page
  try{const session=await api('session');const saved=await api('inventory');const recent=await api('history');
-  if(run!==sessionRun)return;
+  if(run!==sessionRun||seq!==refreshSeq)return;
+  if(saved.userId!==session.user?.id){if(!retried)return refresh(true);message('Your account changed in another tab. Refresh this page.');return;}
   account=session;inventory=saved.tools;revision=saved.revision;$('tools').value=inventory.join('\n');history=recent.checks;renderHistory();}
- catch(error){if(run!==sessionRun)return;if(error.status!==401)message(error.message);account=null;}
+ catch(error){if(run!==sessionRun||seq!==refreshSeq)return;if(error.status!==401)message(error.message);account=null;}
  showAccount();
  
 }
@@ -35,7 +37,7 @@ async function authenticate(action){
 $('authForm').onsubmit=event=>{event.preventDefault();authenticate('login');};$('signup').onclick=()=>authenticate('signup');
 function clearAccountBrowserTools(){try{if(localStorage.getItem('aiscart-owned-tools-owner')){localStorage.setItem('aiscart-owned-tools','[]');localStorage.setItem('aiscart-owned-tools-owner','');}}catch{}}
 $('logout').onclick=async()=>{sessionRun++;try{await api('logout','POST',{});clearAccountBrowserTools();account=null;history=[];renderRun++;$('history').textContent='';$('answer').textContent='';$('tools').value='';$('preview').hidden=true;$('screenshot').value='';pendingCheck=null;showAccount();message('Signed out.');}catch(error){message(error.message);}};
-$('saveTools').onclick=async()=>{try{const tools=[...new Set($('tools').value.split('\n').map(x=>x.trim()).filter(Boolean))];const saved=await api('inventory','PUT',{tools,revision,expectedUserId:account?.user?.id});inventory=saved.tools;revision=saved.revision;message('Tools saved to your account.');}catch(error){message(error.message+' Refresh account to load the latest saved inventory.');}};
+$('saveTools').onclick=async()=>{try{const tools=[...new Set($('tools').value.split('\n').map(x=>x.trim()).filter(Boolean))];const uid=account?.user?.id;const saved=await api('inventory','PUT',{tools,revision,expectedUserId:uid});if(!uid||saved.userId!==uid||account?.user?.id!==uid){message('Your account changed while saving, so this page was not updated. Refresh to see the right tools.');return;}inventory=saved.tools;revision=saved.revision;message('Tools saved to your account.');}catch(error){message(error.message+' Refresh account to load the latest saved inventory.');}};
 $('importTools').onclick=()=>{try{const owner=localStorage.getItem('aiscart-owned-tools-owner')||'';if(owner&&owner!==account?.user?.id){message('The tool list in this browser belongs to another account, so it was not copied.');return;}$('tools').value=JSON.parse(localStorage.getItem('aiscart-owned-tools')||'[]').filter(x=>typeof x==='string').join('\n');message('Tools copied into the form. Press Save tools to add them to this account.');}catch{message('No readable inventory was found in this browser.');}};
 $('checkout').onclick=async()=>{
  $('checkout').disabled=true;checkoutRequest=checkoutRequest||crypto.randomUUID();

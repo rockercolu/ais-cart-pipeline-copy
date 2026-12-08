@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const script = fs.readFileSync('index.html', 'utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
 const A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
-const reply = (status, data) => ({ok: status >= 200 && status < 300, status, json: async () => data});
+const reply = (status, data) => ({ok: status >= 200 && status < 300, status, data, json: async () => data});
 
 function openPage(saved, owner) {
   const elements = new Map();
@@ -25,8 +25,9 @@ function openPage(saved, owner) {
   };
   const storage = new Map([['aiscart-owned-tools', JSON.stringify(saved)]]);
   if (owner !== undefined) storage.set('aiscart-owned-tools-owner', owner);
-  const page = {element, storage, posted: [], session: null, sessionCalls: 0, puts: [], storageHandler: null,
-    inventory: () => reply(200, {tools: [], revision: 1})};
+  // page.who is the account the fake server's cookie belongs to; inventory answers for that account.
+  const page = {element, storage, posted: [], session: null, sessions: [], sessionCalls: 0, puts: [], storageHandler: null, who: '',
+    inventory: () => reply(200, {tools: [], revision: 1, userId: page.who})};
   const ctx = vm.createContext({
     document: {getElementById: element, querySelectorAll() { return []; }, querySelector: element},
     localStorage: {getItem: k => (storage.has(k) ? storage.get(k) : null), setItem: (k, v) => storage.set(k, String(v))},
@@ -37,7 +38,13 @@ function openPage(saved, owner) {
     fetch: (url, options) => {
       if (url === '/api/health') return Promise.resolve(reply(200, {mode: 'mock'}));
       if (url === '/api/recommend' && !options) return Promise.resolve(reply(200, {tools: ['Canva']}));
-      if (url === '/api/pilot?action=session') { page.sessionCalls++; return new Promise((resolve, reject) => { page.session = {resolve, reject}; }); }
+      if (url === '/api/pilot?action=session') {
+        page.sessionCalls++;
+        return new Promise((resolve, reject) => {
+          page.session = {resolve: r => { page.who = (r.data && r.data.user && r.data.user.id) || ''; resolve(r); }, reject};
+          page.sessions.push(page.session);
+        });
+      }
       if (url.startsWith('/api/pilot?action=inventory')) {
         if (options && options.method === 'PUT') page.puts.push(JSON.parse(options.body));
         return Promise.resolve(page.inventory(options));
@@ -258,5 +265,76 @@ const signedInAs = id => reply(200, {user: {id, email: 'tester@example.test'}, c
   assert.match(page.element('pilotSyncStatus').textContent, /different account/);
   assert.equal(page.storage.get('aiscart-owned-tools-owner'), A);
 
-  console.log('PASS account tool list held until the session confirms the owner: slow, failed, other-account, same-account, signed-out, unowned, storage-changed-mid-check, other-tab-after-settle, stale load and save-for-account cases');
+  // 12. The account changes while a save is pending: A's answer must not be applied under B.
+  page = await settledAs(['Descript'], A, A);
+  let finishPut;
+  page.inventory = options => (options && options.method === 'PUT') ? new Promise(r => { finishPut = r; }) : reply(200, {tools: ['Runway'], revision: 7, userId: page.who});
+  page.element('pilotSyncTools').onclick();
+  await tick();
+  assert.equal(page.puts.at(-1).expectedUserId, A);
+  page.element('pilotRefresh').onclick();          // meanwhile the page finds B signed in (switched in another tab)
+  await tick();
+  page.session.resolve(signedInAs(B));
+  await tick(); await tick(); await tick();
+  assert.equal(page.run('pilotUserId'), B);
+  finishPut(reply(200, {tools: ['Descript'], revision: 2, userId: A}));
+  await tick(); await tick();
+  assert.notEqual(page.storage.get('aiscart-owned-tools-owner'), B, "A's saved tools are never stored under B");
+  assert.doesNotMatch(page.storage.get('aiscart-owned-tools'), /Descript/);
+  assert.doesNotMatch(page.shown(), /Descript/);
+  assert.equal(page.run('pilotInventoryRevision'), 7, "B's revision is not replaced by A's");
+  assert.match(page.element('pilotSyncStatus').textContent, /changed while saving/);
+
+  // 12b. No account change while the save is pending: the answer is applied as before.
+  page = await settledAs(['Descript'], A, A);
+  page.inventory = options => (options && options.method === 'PUT') ? new Promise(r => { finishPut = r; }) : reply(200, {tools: [], revision: 1, userId: page.who});
+  page.element('pilotSyncTools').onclick();
+  await tick();
+  finishPut(reply(200, {tools: ['Descript', 'Notion'], revision: 2, userId: A}));
+  await tick(); await tick();
+  assert.match(page.shown(), /Notion/);
+  assert.equal(page.storage.get('aiscart-owned-tools-owner'), A);
+  assert.match(page.element('pilotSyncStatus').textContent, /Saved 2 tools/);
+
+  // 13. The account changes while "Load account tools" is pending: A's tools are not applied under B.
+  page = await settledAs(['Descript'], A, A);
+  let finishLoad, loads = 0;
+  page.inventory = () => (++loads === 1) ? new Promise(r => { finishLoad = r; }) : reply(200, {tools: ['Runway'], revision: 7, userId: page.who});
+  page.element('pilotLoadTools').onclick();
+  await tick();
+  page.element('pilotRefresh').onclick();
+  await tick();
+  page.session.resolve(signedInAs(B));
+  await tick(); await tick(); await tick();
+  finishLoad(reply(200, {tools: ['Canva', 'Descript'], revision: 3, userId: A}));
+  await tick(); await tick();
+  assert.doesNotMatch(page.shown(), /Canva/);
+  assert.notEqual(page.storage.get('aiscart-owned-tools-owner'), B);
+  assert.doesNotMatch(page.storage.get('aiscart-owned-tools'), /Canva/);
+
+  // 14. Two refreshes overlap and the older one finishes last: the page keeps the newer account.
+  page = await settledAs([], A, A);
+  page.element('pilotRefresh').onclick(); await tick();
+  const older = page.session;
+  page.element('pilotRefresh').onclick(); await tick();
+  page.session.resolve(signedInAs(B));
+  await tick(); await tick(); await tick();
+  older.resolve(signedInAs(A));
+  await tick(); await tick(); await tick();
+  assert.equal(page.run('pilotUserId'), B, 'an older, slower refresh must not switch the page back');
+  assert.match(page.element('pilotEmail').textContent, /tester@example.test/);
+
+  // 15. The cookie changes between the session check and the inventory request: the page checks again.
+  page = await settledAs([], A, A);
+  page.inventory = () => reply(200, {tools: [], revision: 1, userId: B});
+  const before15 = page.sessionCalls;
+  page.element('pilotRefresh').onclick(); await tick();
+  page.session.resolve(signedInAs(A));
+  await tick(); await tick(); await tick();
+  assert.equal(page.sessionCalls, before15 + 2, 'a mismatch between session and inventory triggers one more check');
+  page.session.resolve(signedInAs(A));
+  await tick(); await tick(); await tick();
+  assert.match(page.element('pilotAccountStatus').textContent, /changed in another tab/);
+
+  console.log('PASS account tool list held until the session confirms the owner: slow, failed, other-account, same-account, signed-out, unowned, storage-changed-mid-check, other-tab-after-settle, stale load, save-for-account, account-changed-while-saving, account-changed-while-loading and overlapping-refresh cases');
 })().catch(err => { console.error(err); process.exitCode = 1; });

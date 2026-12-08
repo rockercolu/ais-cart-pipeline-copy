@@ -1,0 +1,119 @@
+'use strict';
+// Regression test for pilot.html (pilot.js): answers that arrive after the signed-in account changed.
+// Runs the real pilot.js against a DOM double with the session, inventory and save requests held open.
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+
+const script = fs.readFileSync('pilot.js', 'utf8');
+const A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const tick = async (n = 4) => { for (let i = 0; i < n; i++) await new Promise(resolve => setTimeout(resolve, 0)); };
+const reply = (status, data) => ({ok: status >= 200 && status < 300, status, json: async () => data});
+const session = id => reply(200, {user: {id, email: id === A ? 'a@example.test' : 'b@example.test'}, credits: 5, testOnly: true});
+
+function openPage() {
+  const elements = new Map();
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, {
+      id, value: '', innerHTML: '', textContent: '', hidden: false, disabled: false, dataset: {}, files: [],
+      classList: {add() {}, remove() {}, toggle() {}}, setAttribute() {}, addEventListener() {},
+      querySelectorAll() { return []; }, reportValidity() { return true; }, focus() {},
+    });
+    return elements.get(id);
+  };
+  // Every request is queued; the test answers each one when it chooses.
+  const page = {element, requests: []};
+  const ctx = vm.createContext({
+    document: {getElementById: element, querySelectorAll() { return []; }},
+    localStorage: {getItem() { return null; }, setItem() {}},
+    location: {search: '', assign() {}}, URLSearchParams, Intl, console, setTimeout, clearTimeout,
+    crypto: {randomUUID: () => 'req-' + Math.random()}, FileReader: function () {}, confirm: () => true,
+    fetch: (url, options) => new Promise(resolve => page.requests.push({
+      action: new URL(url, 'http://x').searchParams.get('action'), method: (options && options.method) || 'GET',
+      body: options && options.body ? JSON.parse(options.body) : null, resolve,
+    })),
+  });
+  vm.runInContext(script, ctx);
+  page.run = code => vm.runInContext(code, ctx);
+  page.next = async action => {   // the oldest unanswered request for this action
+    await tick();
+    const i = page.requests.findIndex(r => r.action === action);
+    assert.ok(i >= 0, 'expected a pending ' + action + ' request');
+    return page.requests.splice(i, 1)[0];
+  };
+  return page;
+}
+
+async function signedIn(uid, tools) {
+  const page = openPage();
+  (await page.next('status')).resolve(reply(200, {accountsConfigured: true, checkoutConfigured: true, testOnly: true,
+    offer: {name: 'Pack', credits: 10, amount: 500, currency: 'usd'}}));
+  (await page.next('session')).resolve(session(uid));
+  (await page.next('inventory')).resolve(reply(200, {tools, revision: 1, userId: uid}));
+  (await page.next('history')).resolve(reply(200, {checks: []}));
+  await tick();
+  assert.equal(page.run('account && account.user.id'), uid);
+  return page;
+}
+
+(async () => {
+  // 1. The account changes while a save is pending: A's answer is not applied under B.
+  let page = await signedIn(A, ['Descript']);
+  page.element('tools').value = 'Descript\nNotion';
+  page.element('saveTools').onclick();
+  const save = await page.next('inventory');
+  assert.equal(save.method, 'PUT');
+  assert.equal(save.body.expectedUserId, A);
+  page.element('refresh').onclick();   // meanwhile a refresh finds B signed in (switched in another tab)
+  (await page.next('session')).resolve(session(B));
+  (await page.next('inventory')).resolve(reply(200, {tools: ['Runway'], revision: 9, userId: B}));
+  (await page.next('history')).resolve(reply(200, {checks: []}));
+  await tick();
+  assert.equal(page.run('account.user.id'), B);
+  save.resolve(reply(200, {tools: ['Descript', 'Notion'], revision: 2, userId: A}));
+  await tick();
+  assert.equal(page.run('JSON.stringify(inventory)'), JSON.stringify(['Runway']), "A's saved tools are not applied under B");
+  assert.equal(page.run('revision'), 9, "B's revision is not replaced by A's");
+  assert.match(page.element('message').textContent, /changed while saving/);
+
+  // 2. No change while the save is pending: the answer is applied.
+  page = await signedIn(A, ['Descript']);
+  page.element('tools').value = 'Descript\nNotion';
+  page.element('saveTools').onclick();
+  (await page.next('inventory')).resolve(reply(200, {tools: ['Descript', 'Notion'], revision: 2, userId: A}));
+  await tick();
+  assert.equal(page.run('JSON.stringify(inventory)'), JSON.stringify(['Descript', 'Notion']));
+  assert.equal(page.run('revision'), 2);
+  assert.match(page.element('message').textContent, /saved to your account/);
+
+  // 3. Two refreshes overlap and the older one finishes last: the page keeps the newer account.
+  page = await signedIn(A, ['Descript']);
+  page.element('refresh').onclick();
+  const olderSession = await page.next('session');
+  page.element('refresh').onclick();
+  (await page.next('session')).resolve(session(B));
+  (await page.next('inventory')).resolve(reply(200, {tools: ['Runway'], revision: 9, userId: B}));
+  (await page.next('history')).resolve(reply(200, {checks: []}));
+  await tick();
+  olderSession.resolve(session(A));
+  (await page.next('inventory')).resolve(reply(200, {tools: ['Descript'], revision: 1, userId: A}));
+  (await page.next('history')).resolve(reply(200, {checks: []}));
+  await tick();
+  assert.equal(page.run('account.user.id'), B, 'an older, slower refresh must not switch the page back');
+  assert.equal(page.element('tools').value, 'Runway');
+
+  // 4. The cookie changes between the session request and the inventory request: the page checks again.
+  page = await signedIn(A, ['Descript']);
+  page.element('refresh').onclick();
+  (await page.next('session')).resolve(session(A));
+  (await page.next('inventory')).resolve(reply(200, {tools: ['Runway'], revision: 9, userId: B}));
+  (await page.next('history')).resolve(reply(200, {checks: []}));
+  (await page.next('session')).resolve(session(B));
+  (await page.next('inventory')).resolve(reply(200, {tools: ['Runway'], revision: 9, userId: B}));
+  (await page.next('history')).resolve(reply(200, {checks: []}));
+  await tick();
+  assert.equal(page.run('account.user.id'), B);
+  assert.equal(page.element('tools').value, 'Runway', "B's tools are never shown under A's account");
+
+  console.log('PASS pilot.html applies answers only for the account that asked: pending save, overlapping refresh and mid-refresh account change');
+})().catch(err => { console.error(err); process.exitCode = 1; });
