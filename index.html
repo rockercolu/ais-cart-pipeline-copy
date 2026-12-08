@@ -659,17 +659,43 @@ const OWNED_KEY = "aiscart-owned-tools";
 const OWNED_OWNER_KEY = "aiscart-owned-tools-owner";
 function ownedOwner() { try { return localStorage.getItem(OWNED_OWNER_KEY) || ""; } catch (e) { return ""; } }
 function setOwnedOwner(id) { try { localStorage.setItem(OWNED_OWNER_KEY, id || ""); } catch (e) {} }
-let owned = [], ownedHeld = null;
-{
-  let saved = [];
-  try { saved = JSON.parse(localStorage.getItem(OWNED_KEY) || "[]").filter(x => typeof x === "string").slice(0, 30); } catch (e) { saved = []; }
-  // An account's list stays off the page, out of every request and read-only until the session check says
-  // that same account is signed in. A slow or failed check never shows it to whoever is at this browser.
-  if (ownedOwner()) ownedHeld = saved; else owned = saved;
+function readStoredOwned() {
+  let tools = [];
+  try { tools = JSON.parse(localStorage.getItem(OWNED_KEY) || "[]").filter(x => typeof x === "string").slice(0, 30); } catch (e) { tools = []; }
+  return {owner: ownedOwner(), tools};
 }
+// An account's list stays off the page, out of every request and read-only until the session check says
+// that same account is signed in. A slow or failed check never shows it to whoever is at this browser.
+// The owner and the list are captured together here, because another tab can change shared storage
+// while the check is running; the result is compared with this captured owner, never re-read.
+let owned = [], ownedHeld = null;
+{ const stored = readStoredOwned(); if (stored.owner) ownedHeld = stored; else owned = stored.tools; }
 function saveOwned() { if (ownedHeld) return; try { localStorage.setItem(OWNED_KEY, JSON.stringify(owned)); } catch (e) {} }
-function releaseHeldOwned() { if (!ownedHeld) return; owned = ownedHeld; ownedHeld = null; renderOwned(); updateStaleNotes(); }
+function showOwned(tools) { owned = tools; renderOwned(); updateStaleNotes(); }
 function clearAccountOwned() { ownedHeld = null; owned = []; saveOwned(); setOwnedOwner(""); renderOwned(); updateStaleNotes(); }
+// Called once the session says which account is signed in. Returns "cleared" when an earlier account's
+// list was removed from this browser.
+function settleOwnedForAccount(uid) {
+  const now = readStoredOwned();
+  if (ownedHeld) {
+    const held = ownedHeld; ownedHeld = null;
+    if (held.owner === uid) {
+      showOwned(held.tools);
+      if (now.owner !== uid) { saveOwned(); setOwnedOwner(uid); }   // keep storage in step with what is shown
+      return "kept";
+    }
+    if (!now.owner || now.owner === uid) { showOwned(now.tools); return "kept"; }   // another tab already left this account's list
+    if (now.owner === held.owner) { clearAccountOwned(); return "cleared"; }
+    // Another tab stored a third account's list mid-check: show nothing and keep the page read-only.
+    ownedHeld = {owner: now.owner, tools: []};
+    holdMessage("Your saved tools changed in another tab. Refresh to see the right list.");
+    renderOwned();
+    return "held";
+  }
+  if (now.owner && now.owner !== uid) { clearAccountOwned(); return "cleared"; }
+  if (now.owner === uid) showOwned(now.tools);
+  return "kept";
+}
 function holdMessage(text) { $("ownedHold").textContent = text; }
 function renderOwned() {
   $("ownedHold").hidden = !ownedHeld;
@@ -1101,8 +1127,7 @@ async function refreshPilotOverview(){
  try{
   const account=await pilotApi('session');
   pilotSignedIn=true;pilotUserId=account.user?.id||'';
-  if(ownedOwner()&&ownedOwner()!==pilotUserId){clearAccountOwned();$('pilotSyncStatus').textContent='Cleared a tool list another account left in this browser.';}
-  else releaseHeldOwned();
+  if(settleOwnedForAccount(pilotUserId)==='cleared')$('pilotSyncStatus').textContent='Cleared a tool list another account left in this browser.';
   $('pilotAccountDetails').hidden=false;$('pilotGuest').hidden=true;
   $('pilotAccountStatus').textContent='Sandbox account connected · Updated '+new Date().toLocaleTimeString();
   $('pilotCredits').textContent=account.credits;

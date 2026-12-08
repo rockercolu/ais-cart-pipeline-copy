@@ -121,5 +121,66 @@ const signedInAs = id => reply(200, {user: {id, email: 'tester@example.test'}, c
   assert.equal(page.element('ownedInput').disabled, false);
   assert.equal(page.element('ownedHold').hidden, true);
 
-  console.log('PASS account tool list held until the session confirms the owner: slow, failed, other-account, same-account, signed-out and unowned cases');
+  // 8. Shared storage changes in another tab while the check runs. The result is compared with the owner
+  //    captured at page load, never with whatever storage says when the check finishes.
+  const C = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const otherTab = (page, owner, tools) => { page.storage.set('aiscart-owned-tools', JSON.stringify(tools)); page.storage.set('aiscart-owned-tools-owner', owner); };
+
+  // 8a. A's list held; another tab signs in as B and stores B's list; the session answers B.
+  page = openPage(['Descript', 'Canva'], A);
+  await tick();
+  otherTab(page, B, ['Runway']);
+  page.session.resolve(signedInAs(B));
+  await tick(); await tick();
+  assert.doesNotMatch(page.shown(), /Descript|Canva/, "A's captured list must never be shown to B");
+  assert.equal(page.run('JSON.stringify(owned)'), JSON.stringify(['Runway']), "B sees B's own list from the other tab");
+  assert.deepEqual(JSON.parse(page.storage.get('aiscart-owned-tools')), ['Runway'], "B's stored list is left intact");
+  assert.equal(page.storage.get('aiscart-owned-tools-owner'), B);
+
+  // 8b. A's list held; another tab overwrites storage with B's list; the session still answers A.
+  page = openPage(['Descript', 'Canva'], A);
+  await tick();
+  otherTab(page, B, ['Runway']);
+  page.session.resolve(signedInAs(A));
+  await tick(); await tick();
+  assert.equal(page.run('JSON.stringify(owned)'), JSON.stringify(['Descript', 'Canva']), 'A sees the list captured for A, not what storage holds now');
+  assert.doesNotMatch(page.shown(), /Runway/);
+  assert.equal(page.storage.get('aiscart-owned-tools-owner'), A, 'storage is brought back in step with what A sees');
+  assert.deepEqual(JSON.parse(page.storage.get('aiscart-owned-tools')), ['Descript', 'Canva']);
+
+  // 8c. A's list held; another tab stores a third account's list; the session answers B. Nothing is shown,
+  //     the page stays read-only, and the third account's stored list is untouched.
+  page = openPage(['Descript'], A);
+  await tick();
+  otherTab(page, C, ['Midjourney']);
+  page.session.resolve(signedInAs(B));
+  await tick(); await tick();
+  assert.equal(page.shown(), '');
+  assert.equal(page.run('owned.length'), 0);
+  assert.equal(page.element('ownedInput').disabled, true);
+  assert.match(page.element('ownedHold').textContent, /changed in another tab/);
+  page.element('ownedForm').onsubmit({preventDefault() {}});
+  assert.deepEqual(JSON.parse(page.storage.get('aiscart-owned-tools')), ['Midjourney']);
+  assert.equal(page.storage.get('aiscart-owned-tools-owner'), C);
+
+  // 8d. A's list held; another tab signs out and clears storage; the session answers B. A's list stays gone.
+  page = openPage(['Descript'], A);
+  await tick();
+  otherTab(page, '', []);
+  page.session.resolve(signedInAs(B));
+  await tick(); await tick();
+  assert.equal(page.shown(), '');
+  assert.equal(page.run('owned.length'), 0);
+  assert.equal(page.element('ownedInput').disabled, false);
+
+  // 8e. A's list held; storage is unchanged; the session answers B. A's list is cleared, as before.
+  page = openPage(['Descript'], A);
+  await tick();
+  page.session.resolve(signedInAs(B));
+  await tick(); await tick();
+  assert.equal(page.shown(), '');
+  assert.deepEqual(JSON.parse(page.storage.get('aiscart-owned-tools')), []);
+  assert.equal(page.storage.get('aiscart-owned-tools-owner'), '');
+
+  console.log('PASS account tool list held until the session confirms the owner: slow, failed, other-account, same-account, signed-out, unowned and storage-changed-mid-check cases');
 })().catch(err => { console.error(err); process.exitCode = 1; });
