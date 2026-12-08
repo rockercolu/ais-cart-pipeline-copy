@@ -18,6 +18,29 @@ OFFER = {'id':'pilot_checks','name':"AI’sCart pilot — 10 screenshot checks",
          'billing':'one_time','renewal':'None','expiry':'No expiry in this pilot','testOnly':True,
          'pricingNote':'Sample sandbox price, not an approved public offer.'}
 
+AD_LIMIT_PER_HOUR_DEFAULT=60
+AD_LIMIT_PER_DAY_DEFAULT=500
+
+
+def limit_from_env(name,default):
+    try:value=int(os.environ.get(name,'').strip() or default)
+    except ValueError:return default
+    return value if value>=1 else default
+
+
+def check_ad_limit(uid):
+    """The ad check is free during wider testing, so its model cost is capped in the database: per user per
+    hour, and across all users per day. Shared by every Vercel instance (LuMATH finding 11)."""
+    hourly=limit_from_env('PILOT_AD_LIMIT_PER_HOUR',AD_LIMIT_PER_HOUR_DEFAULT)
+    daily=limit_from_env('PILOT_AD_LIMIT_PER_DAY',AD_LIMIT_PER_DAY_DEFAULT)
+    result=rpc('pilot_count_ad_call',{'p_user':uid,'p_hourly_limit':hourly,'p_daily_limit':daily}) or {}
+    if result.get('allowed') is True:return
+    scope='daily' if result.get('scope')=='daily' else 'user'
+    print(json.dumps({'event':'pilot_ad_limit_refused','scope':scope,'calls':result.get('calls'),'limit':result.get('limit')}),flush=True)
+    if scope=='daily':raise PilotError(429,'ad_daily_limit','The pilot has reached today’s limit for ad checks. Please try again tomorrow.')
+    raise PilotError(429,'ad_hourly_limit','You’ve reached the hourly limit for ad checks. Please try again in a little while.')
+
+
 class PilotError(Exception):
     def __init__(self,status,code,message): self.status,self.code,self.message=status,code,message
 
@@ -167,10 +190,10 @@ def handle(method,action,headers,raw):
             return response(200,{'checks':sb('/rest/v1/pilot_checks?user_id=eq.'+uid+'&select=id,question,result,created_at&order=created_at.desc&limit=30',token=token)})
         if action=='checkout':return response(200,checkout(uid,valid_id(body.get('requestId'))))
         if action=='ad':
-            from .web import _decode_image, _rate_limited
+            from .web import _decode_image
             from .ad import extract_ad
             from .meta import client_from_env
-            if _rate_limited(headers):raise PilotError(429,'rate_limited','Too many requests; try again later.')
+            check_ad_limit(uid)
             try:image,mime=_decode_image(body.get('image'))
             except ValueError as e:raise PilotError(400,'invalid_image',str(e))
             client=client_from_env()

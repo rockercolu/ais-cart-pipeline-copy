@@ -1,0 +1,2 @@
+# Python packages for the webhook tests. The app itself needs only the standard library.
+psycopg[binary]==3.3.9

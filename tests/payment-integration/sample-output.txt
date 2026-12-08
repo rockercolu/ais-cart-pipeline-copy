@@ -1,0 +1,61 @@
+== environment
+app dir:  <APP_DIR>
+server:   127.0.0.1:<port> as postgres
+postgres: PostgreSQL 16.16
+python:   Python 3.15.2, psycopg 3.3.9
+settings: RUNS=2 WITH_CONTROLS=1
+
+== concurrency: simultaneous calls on separate connections
+PASS        reserve_20x_one_credit         2/2 runs ok | released with 20/20 calls waiting, overlap min 18 | most calls that raised an error in one run: 0 | invariant held 2/2
+PASS        reserve_20x_three_credits      2/2 runs ok | released with 20/20 calls waiting, overlap min 19 | most calls that raised an error in one run: 0 | invariant held 2/2
+PASS        reserve_same_request_20x       2/2 runs ok | released with 20/20 calls waiting, overlap min 18 | most calls that raised an error in one run: 0 | invariant held 2/2
+PASS        fulfill_same_order_20x         2/2 runs ok | released with 20/20 calls waiting, overlap min 19 | most calls that raised an error in one run: 0 | invariant held 2/2
+PASS        complete_vs_release            2/2 runs ok | released with 2/2 calls waiting, overlap min 2 | most calls that raised an error in one run: 1 | invariant held 2/2
+PASS        reclaim_vs_complete            2/2 runs ok | released with 2/2 calls waiting, overlap min 2 | most calls that raised an error in one run: 1 | invariant held 2/2
+PASS        release_twice                  2/2 runs ok | released with 2/2 calls waiting, overlap min 2 | most calls that raised an error in one run: 0 | invariant held 2/2
+PASS        complete_twice                 2/2 runs ok | released with 2/2 calls waiting, overlap min 2 | most calls that raised an error in one run: 1 | invariant held 2/2
+PASS        new_account_5_fulfils          2/2 runs ok | released with 5/5 calls waiting, overlap min 5 | most calls that raised an error in one run: 0 | invariant held 2/2
+PASS        fulfil_while_reserving         2/2 runs ok | released with 16/16 calls waiting, overlap min 14 | most calls that raised an error in one run: 0 | invariant held 2/2
+PASS        same_session_two_users         2/2 runs ok | released with 2/2 calls waiting, overlap min 2 | most calls that raised an error in one run: 0 | invariant held 2/2
+
+== webhook: replays, duplicates, forged and mismatched events
+postgres: PostgreSQL 16.16, compiled by Visual C++ build 1944, 64-bit
+PASS        case 1    valid paid completed event: HTTP 200 added 10 | credits A 3->13, B 7->7
+PASS        case 2    exact byte-for-byte replay of case 1: HTTP 200 already fulfilled | credits A 13->13, B 7->7
+PASS        case 3    10 identical valid events released together: 1 added, 9 already fulfilled | credits A 3->13 | 10 database calls overlapped
+PASS        case 4a   completed first: HTTP 200 added 10 | credits A 3->13, B 7->7
+PASS        case 4b   async_payment_succeeded second, same session: HTTP 200 already fulfilled | credits A 13->13, B 7->7
+PASS        case 5a   async_payment_succeeded first: HTTP 200 added 10 | credits A 3->13, B 7->7
+PASS        case 5b   completed second, same session: HTTP 200 already fulfilled | credits A 13->13, B 7->7
+PASS        case 6    validly signed but 301 s old: HTTP 400 invalid_signature | credits A 3->3, B 7->7
+PASS        case 6b   validly signed but 400 s in the future: HTTP 400 invalid_signature | credits A 3->3, B 7->7
+PASS        case 6c   validly signed, 290 s old (inside the window): HTTP 200 added 10 | credits A 3->13, B 7->7
+PASS        case 7    signed with the wrong secret: HTTP 400 invalid_signature | credits A 3->3, B 7->7
+PASS        case 8    one body byte changed after signing: HTTP 400 invalid_signature | credits A 3->3, B 7->7
+PASS        case 9a   event says livemode true: HTTP 400 sandbox_only | credits A 3->3, B 7->7
+PASS        case 9b   event says livemode false, re-fetched session says true: HTTP 400 sandbox_only | credits A 3->3, B 7->7
+PASS        case 10   completed event, re-fetched session still unpaid: HTTP 200 not fulfilled | credits A 3->3, B 7->7
+PASS        case 10b  later async success, session now paid: HTTP 200 added 10 | credits A 3->13, B 7->7
+KNOWN GAP   case 11a  amount 501 against stored 500: HTTP 401 provider_rejected | credits A 3->3, B 7->7  [status not checked; set EXPECT_MISMATCH_STATUS once the team chooses one]
+KNOWN GAP   case 11b  currency eur against stored usd: HTTP 401 provider_rejected | credits A 3->3, B 7->7  [status not checked; set EXPECT_MISMATCH_STATUS once the team chooses one]
+KNOWN GAP   case 11c  A's session but client_reference_id is user B: HTTP 401 provider_rejected | credits A 3->3, B 7->7  [status not checked; set EXPECT_MISMATCH_STATUS once the team chooses one]
+KNOWN GAP   case 12   paid session that has no order row: HTTP 401 provider_rejected | credits A 3->3, B 7->7  [status not checked; set EXPECT_MISMATCH_STATUS once the team chooses one]
+KNOWN GAP   case 13a  charge.refunded for the paid order of case 1: HTTP 200 ignored | credits A 13->13, B 7->7  [refunds are not handled; credits kept; set EXPECT_REFUND_REVERSES_CREDITS once they are]
+KNOWN GAP   case 13b  charge.dispute.created for the same payment: HTTP 200 ignored | credits A 13->13, B 7->7  [refunds are not handled; credits kept; set EXPECT_REFUND_REVERSES_CREDITS once they are]
+PASS        case 14a  header has a valid v1 then an invalid v1: HTTP 200 added 10 | credits A 3->13, B 7->7
+PASS        case 14b  header has an invalid v1 then a valid v1: HTTP 200 added 10 | credits A 3->13, B 7->7
+PASS        case 15a  validly signed body that is not JSON: HTTP 400 invalid_signature | credits A 3->3, B 7->7
+PASS        case 15b  validly signed body that is a JSON array: HTTP 503 pilot_unavailable | credits A 3->3, B 7->7
+PASS        case 15c  no Stripe-Signature header: HTTP 400 invalid_signature | credits A 3->3, B 7->7
+PASS        case 15d  validly signed event without a livemode key: HTTP 400 sandbox_only | credits A 3->3, B 7->7
+PASS        case 3x   5 more bursts of 10 identical events on fresh orders: 0 with a wrong outcome, largest credit change +10
+webhook: 23 pass, 0 fail, 6 known gap
+
+== controls: each must break
+CONTROL OK  reserve_without_for_update     broke as expected: balance rule held in 3/3 runs, clean-behaviour check failed in 3/3 (raw errors up to 5); released with 20/20 waiting
+CONTROL OK  fulfil_without_fulfilled_check      broke as expected: 10 parallel events credited 100 (one order is worth 10); 10 database calls overlapped
+
+== summary
+34 passed, 0 failed, 6 known gap(s), 2 control(s) broke as expected
+known gaps are current behaviour the team is expected to change; they do not fail the run (see README.md)
+RESULT: OK

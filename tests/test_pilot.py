@@ -14,7 +14,7 @@ ENV={'SUPABASE_URL':'https://supabase.example.test','SUPABASE_ANON_KEY':'anon-te
      'STRIPE_SECRET_KEY':'sk_test_fixture','STRIPE_WEBHOOK_SECRET':'whsec_fixture','MOCK':'1'}
 class Providers:
  def __init__(self):
-  self.calls=[];self.users={OWNER:'owner@example.test',OTHER:'other@example.test'};self.balances={};self.inventory={};self.history={};self.orders={};self.usage={};self.sessions={};self.keys={}
+  self.calls=[];self.users={OWNER:'owner@example.test',OTHER:'other@example.test'};self.balances={};self.inventory={};self.history={};self.orders={};self.usage={};self.sessions={};self.keys={};self.ad_user={};self.ad_daily=0
  def __call__(self,method,url,headers,body=None,form=False):
   self.calls.append((method,url,body));path=urlparse(url).path;q=parse_qs(urlparse(url).query)
   if url.startswith(ENV['SUPABASE_URL']):
@@ -30,6 +30,13 @@ class Providers:
     assert auth=='service-test','Privileged functions require service credential'
     name=path.rsplit('/',1)[-1];u=body.get('p_user');rid=body.get('p_request')
     if name=='pilot_reclaim_stale':return 0
+    if name=='pilot_count_ad_call':
+     # Mirrors migrations/003: the per-user hourly count is checked before the shared daily count.
+     self.ad_user[u]=self.ad_user.get(u,0)+1
+     if self.ad_user[u]>body['p_hourly_limit']:return {'allowed':False,'scope':'user','calls':self.ad_user[u],'limit':body['p_hourly_limit']}
+     self.ad_daily+=1
+     if self.ad_daily>body['p_daily_limit']:return {'allowed':False,'scope':'daily','calls':self.ad_daily,'limit':body['p_daily_limit']}
+     return {'allowed':True,'calls':self.ad_user[u],'limit':body['p_hourly_limit']}
     if name=='pilot_set_inventory':
      current=self.inventory.get(u,{'tools':[],'revision':0})
      if current['revision']!=body['p_revision']:raise pilot.PilotError(409,'conflict','Inventory changed')
@@ -154,6 +161,20 @@ with patch.dict(os.environ,ENV,clear=True):
   with patch('aiscart.analyze.analyze',side_effect=RuntimeError('fake provider failure')):
    check('Failed analysis releases credit',call('analyze','POST',{**body,'requestId':str(uuid.uuid4()),'question':'Another question'})[0]==503 and provider.balances[OWNER]==8)
   call('history','DELETE',{'id':rid});check('Owner can delete own saved check',rid not in provider.history and provider.balances[OWNER]==8)
+  # Ad checks stay free but are capped in the database, per user per hour and for everyone per day (finding 11).
+  ad_body={'image':image}
+  with patch('aiscart.ad.extract_ad',return_value={'ad':{'product':'Test'}}) as fake_ad,patch('aiscart.meta.client_from_env',return_value=object()),\
+       patch.dict(os.environ,{'PILOT_AD_LIMIT_PER_HOUR':'2','PILOT_AD_LIMIT_PER_DAY':'3'}):
+   provider.ad_user={};provider.ad_daily=0
+   first=call('ad','POST',ad_body);second=call('ad','POST',ad_body);third=call('ad','POST',ad_body)
+   check('Ad checks run until the per-user hourly limit, then refuse before any model call',
+         first[0]==200 and second[0]==200 and third[0]==429 and third[2]['error']['code']=='ad_hourly_limit' and fake_ad.call_count==2)
+   check('Ad checks never spend credits',provider.balances[OWNER]==8)
+   other=call('ad','POST',ad_body,who='other');blocked=call('ad','POST',ad_body,who='other')
+   check('The shared daily ceiling stops every account once reached',other[0]==200 and blocked[0]==429 and blocked[2]['error']['code']=='ad_daily_limit' and fake_ad.call_count==3)
+  with patch.dict(os.environ,{'PILOT_AD_LIMIT_PER_HOUR':'not-a-number','PILOT_AD_LIMIT_PER_DAY':'0'}):
+   check('Invalid ad limits fall back to safe defaults',pilot.limit_from_env('PILOT_AD_LIMIT_PER_HOUR',60)==60 and pilot.limit_from_env('PILOT_AD_LIMIT_PER_DAY',500)==500)
+  check('Ad checks require sign-in',call('ad','POST',ad_body,who=False)[0]==401)
   status,headers,_=call('logout','POST',{});check('Logout clears session cookie',status==200 and 'Max-Age=0' in headers['Set-Cookie'])
   status,headers,_=call('session',extra={'Cookie':cookie('expired-token')});check('Expired session refreshes server-side',status==200 and 'Set-Cookie' in headers)
 with patch.dict(os.environ,{},clear=True):

@@ -603,6 +603,12 @@ $("go").onclick = async () => {
     showAnswerPanel();
   } catch (err) {
     if (run !== state.run || err.name === "AbortError") return;
+    if (err.code === "missing_service_token" && !pilotSignedIn) {
+      // Signed-out visitors reach the token-locked free checker. Point them to the pilot instead (LuMATH finding 7).
+      $("result").innerHTML = `<h2 id="right-title">Answer</h2>${forStrip("Not checked")}
+        <div class="err">Sign in to the private pilot to run a check. <a href="/pilot.html">Sign in or create your account</a>, then come back to this page. Each check uses one sandbox credit.</div>`;
+      return;
+    }
     const msg = err.code === "unauthorized" || err.message?.includes("token")
       ? "This server needs an access token. Add it under Settings and check again." : (err.message || String(err));
     $("result").innerHTML = `<h2 id="right-title">Answer</h2>${forStrip("Not checked")}
@@ -650,6 +656,12 @@ const OWNED_KEY = "aiscart-owned-tools";
 let owned = [];
 try { owned = JSON.parse(localStorage.getItem(OWNED_KEY) || "[]").filter(x => typeof x === "string").slice(0, 30); } catch (e) { owned = []; }
 function saveOwned() { try { localStorage.setItem(OWNED_KEY, JSON.stringify(owned)); } catch (e) {} }
+// Which pilot account the browser list belongs to, once it has been loaded from or saved to one. A list
+// typed while signed out has no owner. Another account never sees an owned list (LuMATH finding 13).
+const OWNED_OWNER_KEY = "aiscart-owned-tools-owner";
+function ownedOwner() { try { return localStorage.getItem(OWNED_OWNER_KEY) || ""; } catch (e) { return ""; } }
+function setOwnedOwner(id) { try { localStorage.setItem(OWNED_OWNER_KEY, id || ""); } catch (e) {} }
+function clearAccountOwned() { owned = []; saveOwned(); setOwnedOwner(""); renderOwned(); updateStaleNotes(); }
 function renderOwned() {
   $("ownedList").innerHTML = owned.map((name, i) =>
     `<li>${esc(name)}<button type="button" data-remove="${i}" aria-label="Remove ${esc(name)}">×</button></li>`).join("");
@@ -1055,7 +1067,7 @@ function renderPilotReceipt(r, question, secs) {
 
 // Read-only account overview plus explicit inventory sync. Keep the paid pipeline unchanged.
 let pilotInventoryRevision=0;
-let pilotSignedIn=false;
+let pilotSignedIn=false,pilotUserId='';
 let paidCheckRequestId=null;
 function resetPaidRequest(){paidCheckRequestId=null;}
 
@@ -1071,7 +1083,8 @@ async function pilotApi(action,method='GET',body){
 async function refreshPilotOverview(){
  try{
   const account=await pilotApi('session');
-  pilotSignedIn=true;
+  pilotSignedIn=true;pilotUserId=account.user?.id||'';
+  if(ownedOwner()&&ownedOwner()!==pilotUserId){clearAccountOwned();$('pilotSyncStatus').textContent='Cleared a tool list another account left in this browser.';}
   $('pilotAccountDetails').hidden=false;$('pilotGuest').hidden=true;
   $('pilotAccountStatus').textContent='Sandbox account connected · Updated '+new Date().toLocaleTimeString();
   $('pilotCredits').textContent=account.credits;
@@ -1091,7 +1104,8 @@ async function refreshPilotOverview(){
   }).join('')||'<p>No saved checks yet.</p>';
  }catch(error){
   if(error.status===401){
-   pilotSignedIn=false;
+   pilotSignedIn=false;pilotUserId='';
+   if(ownedOwner())clearAccountOwned();   // signed out: an account's tools don't stay behind for the next person
    $('pilotAccountDetails').hidden=true;$('pilotGuest').hidden=false;
    $('pilotAccountStatus').textContent='Not signed in to the private pilot.';
   }else $('pilotAccountStatus').textContent='Account unavailable: '+error.message;
@@ -1101,7 +1115,7 @@ $('pilotRefresh').onclick=refreshPilotOverview;
 $('pilotSyncTools').onclick=async()=>{
  try{
   const result=await pilotApi('inventory','PUT',{tools:owned,revision:pilotInventoryRevision});
-  pilotInventoryRevision=result.revision;
+  pilotInventoryRevision=result.revision;setOwnedOwner(pilotUserId);
   $('pilotSyncStatus').textContent='Saved '+result.tools.length+' tools to your account.';
  }catch(error){$('pilotSyncStatus').textContent=error.message+' Refresh account before retrying.';}
 };
@@ -1109,7 +1123,7 @@ $('pilotLoadTools').onclick=async()=>{
  try{
   const data=await pilotApi('inventory');
   pilotInventoryRevision=data.revision;owned=data.tools||[];
-  saveOwned();renderOwned();updateStaleNotes();
+  saveOwned();setOwnedOwner(pilotUserId);renderOwned();updateStaleNotes();
   $('pilotSyncStatus').textContent='Loaded '+owned.length+' saved tools into your recommendations.';
  }catch(error){$('pilotSyncStatus').textContent=error.message;}
 };

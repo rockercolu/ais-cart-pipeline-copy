@@ -68,6 +68,29 @@ node tests/test_page_journeys.js
 
 Latest local run (2026-11-25): `python3 tests/test_pilot.py` passed all 30 provider-double checks; `npm run test:pilot:sql` passed all 19 Postgres migration/RLS/ledger checks. Duplicate and unpaid webhook cases pass locally; a real Stripe webhook replay was not performed.
 
+### Wider-testing fixes from the LuMATH review (2026-12-08)
+
+LuMATH's go/no-go assessment of commit `76664ea` listed five fixes before wider testing. Four are code and are on branch `amir/pilot-hardening`; finding 4 (keys on old branches, old deployments) is Vercel and provider configuration.
+
+| Finding | Change |
+| --- | --- |
+| 6 | Both test workflows run on pushes to `work/first-user-pilot`, and on pull requests. |
+| 8 | LuMATH's payment integration tests live in `tests/payment-integration/` and run in CI (`.github/workflows/payment-tests.yml`) on a real Postgres 16: race tests, signed webhook cases, two negative controls, and a race test for the ad limit. |
+| 7 | A signed-out check on the main page asks the visitor to sign in to the pilot instead of asking for an access token. |
+| 11 | The pilot ad check stays free but is limited in the database: `PILOT_AD_LIMIT_PER_HOUR` per user (default 60) and `PILOT_AD_LIMIT_PER_DAY` for all users together (default 500). Needs `migrations/003_ad_usage_limit.sql`. |
+| 13 | A browser tool list loaded from or saved to an account remembers that account. Another account never sees it, and signing out clears it. A list typed while signed out is kept. |
+
+**Deploy order.** Run `migrations/003_ad_usage_limit.sql` in the Supabase SQL editor before deploying this branch. Until it exists, the ad check fails closed (503) rather than running without a limit. The migration is safe to run more than once.
+
+Run the payment tests locally with a Postgres 16 superuser:
+
+```sh
+pip install -r tests/payment-integration/requirements.txt
+APP_DIR=$PWD PGHOST=127.0.0.1 PGUSER=postgres bash tests/payment-integration/run_all.sh
+```
+
+`KNOWN GAP` lines are current behaviour still to change (payment-mismatch status, refunds and disputes). They are reported, not failed; money is still checked in every case.
+
 Provider-double and local-Postgres tests are **not** proof of real provider behavior; the first account and sandbox order are separately verified above.
 The real second-account isolation check and duplicate/unpaid webhook checks remain pending. The phone screenshot predates the local sign-in-message copy fix; the preview is private-pilot infrastructure only.
 

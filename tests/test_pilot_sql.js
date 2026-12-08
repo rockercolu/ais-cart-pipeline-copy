@@ -16,6 +16,9 @@ const OWNER='11111111-1111-4111-8111-111111111111', OTHER='22222222-2222-4222-82
  insert into auth.users values('${OWNER}'),('${OTHER}');`);
  await db.exec(fs.readFileSync('migrations/001_first_user_pilot.sql','utf8'));
  ok('Migration executes in Postgres',true);
+ await db.exec(fs.readFileSync('migrations/003_ad_usage_limit.sql','utf8'));
+ await db.exec(fs.readFileSync('migrations/003_ad_usage_limit.sql','utf8'));
+ ok('Ad limit migration executes and is safe to rerun',true);
  await q('insert into pilot_accounts(user_id) values($1),($2)',[OWNER,OTHER]);
  await q('insert into pilot_orders(session_id,user_id,request_id,amount,currency,credits) values($1,$2,$3,500,\'usd\',10)',['cs_test_sql',OWNER,'33333333-3333-4333-8333-333333333333']);
  await q('select pilot_fulfill_order($1,$2,500,\'usd\')',['cs_test_sql',OWNER]);
@@ -49,7 +52,20 @@ const OWNER='11111111-1111-4111-8111-111111111111', OTHER='22222222-2222-4222-82
  await q('select pilot_set_inventory($1,$2,0)',[OWNER,JSON.stringify(['Canva','ElevenLabs'])]);
  await assert.rejects(()=>q('select pilot_set_inventory($1,$2,0)',[OWNER,JSON.stringify(['Lost update'])]));
  ok('Inventory revision prevents lost updates',(await row('select tools from pilot_inventory where user_id=$1',[OWNER])).tools.length===2);
+ // Ad limit (finding 11): per user per hour first, then one shared daily ceiling.
+ const ad=async(user,hourly,daily)=>(await row('select pilot_count_ad_call($1,$2,$3) as value',[user,hourly,daily])).value;
+ const firstAd=await ad(OWNER,2,3),secondAd=await ad(OWNER,2,3),thirdAd=await ad(OWNER,2,3);
+ ok('Ad calls are allowed up to the hourly limit, then refused for that user',firstAd.allowed&&secondAd.allowed&&!thirdAd.allowed&&thirdAd.scope==='user');
+ ok('A refused user call does not use up the shared daily allowance',(await row('select calls from pilot_ad_daily')).calls===2);
+ const otherAd=await ad(OTHER,2,3),otherBlocked=await ad(OTHER,2,3);
+ ok('The daily ceiling refuses every account once reached',otherAd.allowed&&!otherBlocked.allowed&&otherBlocked.scope==='daily');
+ await assert.rejects(()=>q('select pilot_count_ad_call($1,0,5)',[OWNER]));
+ ok('Ad limits must be positive',true);
  await db.exec(`set role authenticated; select set_config('request.jwt.claim.sub','${OTHER}',false);`);
+ await assert.rejects(()=>q('select pilot_count_ad_call($1,60,500)',[OTHER]));
+ await assert.rejects(()=>q('select * from pilot_ad_usage'));
+ await assert.rejects(()=>q('delete from pilot_ad_daily'));
+ ok('Signed-in clients cannot call the ad counter or touch its tables',true);
  ok('RLS hides another account history',(await q('select * from pilot_checks')).rows.length===0);
  ok('RLS hides another inventory',(await q('select * from pilot_inventory')).rows.length===0);
  await assert.rejects(()=>q('update pilot_accounts set credits=999'));
