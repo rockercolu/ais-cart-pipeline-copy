@@ -91,6 +91,7 @@ The session cookie is shared by every tab, so another tab can switch accounts at
 4. **Only the newest refresh may change the page.** An older, slower refresh cannot switch the page back to an earlier account.
 5. **Kept request IDs belong to their account.** A failed paid check or checkout keeps its request ID so a retry can never charge twice; a different account gets a new ID.
 6. **The browser tool list has an owner.** It is held until the session confirms that owner (captured at page load), cleared on sign-out or for a different account, never overwritten for another owner, and read-only when another tab changes it.
+7. **An account's name, credits and saved checks are shown together, and only once verified.** When a refresh finds a different account, the page clears what it was showing first, then shows the new account's details and history together after they are verified for it. If they can't be verified, it shows no account's details and asks for a page refresh, and the main page won't start a paid check until an account is verified on screen.
 
 Tests: `tests/test_owned_tools_hold.js` (main page), `tests/test_pilot_page_account.js` (pilot.html) and the `account_changed` checks in `tests/test_pilot.py`.
 

@@ -399,5 +399,64 @@ const signedInAs = id => reply(200, {user: {id, email: 'tester@example.test'}, c
   page = await paidRun(false);
   assert.doesNotMatch(page.element('result').innerHTML, /account changed while/, 'without a switch the result is shown normally');
   console.log('PASS paid results stay with the account that started the check (18)');
+
+  // 19. Saved checks already on screen never appear under a different account's name.
+  const withChecksVisible = async () => {
+    const p = await settledAs([], A, A);
+    p.history = () => reply(200, {checks: [aCheck], userId: p.who});
+    p.element('pilotRefresh').onclick(); await tick();
+    p.session.resolve(signedInAs(A)); await tick(); await tick(); await tick();
+    assert.match(p.element('pilotHistory').innerHTML, /A own question/, 'precondition: A\'s saved checks are visible');
+    return p;
+  };
+  const bSession = reply(200, {user: {id: B, email: 'b@example.test'}, credits: 3, testOnly: true});
+  // 19a. The account changes and the new history is still pending: A's checks are cleared at once.
+  page = await withChecksVisible();
+  let finishHistory;
+  page.history = () => new Promise(r => { finishHistory = r; });
+  page.element('pilotRefresh').onclick(); await tick();
+  page.session.resolve(bSession); await tick(); await tick();
+  assert.doesNotMatch(page.element('pilotHistory').innerHTML, /A own question/, "A's checks never sit under B's header while B's history is pending");
+  assert.doesNotMatch(page.element('pilotEmail').textContent, /b@example.test/, "B's name is not shown until B's history is verified");
+  // ...and the history that arrives belongs to A, twice: nothing of A's ever appears, and the page says why.
+  finishHistory(reply(200, {checks: [aCheck], userId: A})); await tick(); await tick(); await tick();
+  page.session.resolve(bSession); await tick(); await tick();
+  finishHistory(reply(200, {checks: [aCheck], userId: A})); await tick(); await tick(); await tick();
+  assert.doesNotMatch(page.element('pilotHistory').innerHTML, /A own question/);
+  assert.equal(page.element('pilotEmail').textContent, '');
+  assert.match(page.element('pilotAccountStatus').textContent, /changed in another tab/);
+  // 19b. Then B's own history verifies: B's name, credits and checks appear together.
+  page.history = () => reply(200, {checks: [{...aCheck, id: 'b2', question: 'B own question'}], userId: page.who});
+  page.element('pilotRefresh').onclick(); await tick();
+  page.session.resolve(bSession); await tick(); await tick(); await tick();
+  assert.match(page.element('pilotHistory').innerHTML, /B own question/);
+  assert.equal(page.element('pilotEmail').textContent, 'b@example.test');
+  assert.equal(String(page.element('pilotCredits').textContent), '3');
+  // 19c. A refresh for the same account keeps its checks visible while pending (no flicker).
+  page = await withChecksVisible();
+  page.history = () => new Promise(r => { finishHistory = r; });
+  page.element('pilotRefresh').onclick(); await tick();
+  page.session.resolve(signedInAs(A)); await tick(); await tick();
+  assert.match(page.element('pilotHistory').innerHTML, /A own question/);
+  // 19d. Signing out clears A's checks from the page, so they cannot reappear for the next account.
+  page = await withChecksVisible();
+  page.element('pilotRefresh').onclick(); await tick();
+  page.session.resolve(reply(401, {error: {message: 'Sign in to continue.'}})); await tick(); await tick();
+  assert.equal(page.element('pilotHistory').innerHTML, '');
+  assert.equal(page.element('pilotEmail').textContent, '');
+  // 19e. While no account is verified on screen, a paid check is not started (the credit count shown is blank).
+  page = await withChecksVisible();
+  page.history = () => reply(200, {checks: [aCheck], userId: A});
+  page.element('pilotRefresh').onclick(); await tick();
+  page.session.resolve(bSession); await tick(); await tick(); await tick();
+  page.session.resolve(bSession); await tick(); await tick(); await tick();
+  assert.match(page.element('pilotAccountStatus').textContent, /changed in another tab/);
+  page.run('state.image = "data:image/png;base64,AAAA"');
+  page.element('question').value = 'Should I complete this purchase?';
+  const postedBefore = page.posted.length;
+  page.element('go').onclick(); await tick();
+  assert.equal(page.posted.length, postedBefore, 'no paid check starts while no account is verified on screen');
+  assert.match(page.element('result').textContent, /still being checked/);
+  console.log('PASS saved checks never appear under another account, even when the new history cannot be verified (19)');
   console.log('PASS account tool list held until the session confirms the owner: slow, failed, other-account, same-account, signed-out, unowned, storage-changed-mid-check, other-tab-after-settle, stale load, save-for-account, account-changed-while-saving, account-changed-while-loading and overlapping-refresh cases');
 })().catch(err => { console.error(err); process.exitCode = 1; });

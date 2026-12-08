@@ -563,6 +563,7 @@ $("go").onclick = async () => {
   const token = $("token").value.trim();
   try { sessionStorage.setItem("aiscart-token", token); } catch (e) {}
   const question = $("q").value;
+  if(pilotSignedIn && pilotShownUserId!==pilotUserId){$("result").textContent='Your account is still being checked. Refresh your pilot account, then try again.';return;}
   if(pilotSignedIn && Number($("pilotCredits").textContent)<1){$("result").textContent='No sandbox checks remain. Open your pilot account to add test credits.';return;}
   $("go").disabled = true;
   const t0 = Date.now();
@@ -1161,6 +1162,14 @@ async function pilotApi(action,method='GET',body){
 }
 // Only the newest refresh may change the page: an older, slower one must not switch it back to an earlier account.
 let pilotRefreshSeq=0;
+// The account whose name, credits and saved checks are on screen. They are always shown together, and only
+// after the history has been verified for that account; when the account changes they are cleared first.
+let pilotShownUserId='';
+function clearPilotAccountView(){
+ pilotShownUserId='';
+ $('pilotHistory').innerHTML='';$('pilotHistoryCount').textContent='';
+ $('pilotCredits').textContent='–';$('pilotEmail').textContent='';
+}
 async function refreshPilotOverview(retried=false){
  const seq=++pilotRefreshSeq;
  try{
@@ -1168,17 +1177,21 @@ async function refreshPilotOverview(retried=false){
   if(seq!==pilotRefreshSeq)return;
   pilotSignedIn=true;pilotUserId=account.user?.id||'';
   if(settleOwnedForAccount(pilotUserId)==='cleared')$('pilotSyncStatus').textContent='Cleared a tool list another account left in this browser.';
+  if(pilotShownUserId!==pilotUserId){clearPilotAccountView();$('pilotAccountStatus').textContent='Checking your account…';}
   $('pilotAccountDetails').hidden=false;$('pilotGuest').hidden=true;
-  $('pilotAccountStatus').textContent='Sandbox account connected · Updated '+new Date().toLocaleTimeString();
-  $('pilotCredits').textContent=account.credits;
-  $('pilotEmail').textContent=account.user.email||'Signed in';
   const [inventory,history]=await Promise.all([pilotApi('inventory'),pilotApi('history')]);
   if(seq!==pilotRefreshSeq)return;
   if(inventory.userId!==pilotUserId||history.userId!==pilotUserId){   // the cookie changed between the session and these requests (another tab)
    if(!retried)return refreshPilotOverview(true);
+   clearPilotAccountView();
    $('pilotAccountStatus').textContent='Your account changed in another tab. Refresh this page.';return;
   }
+  // Verified: show the account's name, credits and saved checks together.
   pilotInventoryRevision=inventory.revision;
+  $('pilotAccountStatus').textContent='Sandbox account connected · Updated '+new Date().toLocaleTimeString();
+  $('pilotCredits').textContent=account.credits;
+  $('pilotEmail').textContent=account.user.email||'Signed in';
+  pilotShownUserId=pilotUserId;
   const checks=history.checks||[];
   $('pilotHistoryCount').textContent='('+checks.length+')';
   $('pilotHistory').innerHTML=checks.map((item,i)=>{
@@ -1193,7 +1206,7 @@ async function refreshPilotOverview(retried=false){
  }catch(error){
   if(seq!==pilotRefreshSeq)return;
   if(error.status===401){
-   pilotSignedIn=false;pilotUserId='';
+   pilotSignedIn=false;pilotUserId='';clearPilotAccountView();   // nothing of the old account stays in the page
    if(ownedOwner())clearAccountOwned();   // signed out: an account's tools don't stay behind for the next person
    $('pilotAccountDetails').hidden=true;$('pilotGuest').hidden=false;
    $('pilotAccountStatus').textContent='Not signed in to the private pilot.';

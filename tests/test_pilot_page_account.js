@@ -167,5 +167,29 @@ async function signedIn(uid, tools) {
   page = await paidCheck(false);
   assert.match(page.element('answer').innerHTML + page.element('answer').textContent, /A private headline|WAIT/, 'without a switch the result is shown');
 
+  // 8. Saved checks already on screen never appear under another account, even when the new history can't be verified.
+  page = openPage();
+  (await page.next('status')).resolve(reply(200, {accountsConfigured: true, checkoutConfigured: true, testOnly: true,
+    offer: {name: 'Pack', credits: 10, amount: 500, currency: 'usd'}}));
+  (await page.next('session')).resolve(session(A));
+  (await page.next('inventory')).resolve(reply(200, {tools: ['Descript'], revision: 1, userId: A}));
+  const aCheck = {id: 'a1', question: 'A own question', created_at: '2026-12-01T10:00:00Z', result: {verdict: {decision: 'WAIT'}}};
+  (await page.next('history')).resolve(reply(200, {checks: [aCheck], userId: A}));
+  await tick();
+  assert.match(page.element('history').innerHTML, /A own question/, "precondition: A's saved checks are visible");
+  page.element('refresh').onclick();
+  for (let i = 0; i < 2; i++) {   // B's session, but the history keeps coming back for A
+    (await page.next('session')).resolve(session(B));
+    (await page.next('inventory')).resolve(reply(200, {tools: ['Descript'], revision: 1, userId: A}));
+    (await page.next('history')).resolve(reply(200, {checks: [aCheck], userId: A}));
+    assert.notEqual(page.element('who').textContent, 'b@example.test', "B's name never sits over A's checks");
+  }
+  await tick();
+  assert.doesNotMatch(page.element('history').innerHTML, /A own question/, "A's checks are cleared once the account can't be verified");
+  assert.notEqual(page.element('who').textContent, 'b@example.test');
+  assert.equal(page.element('tools').value, '');
+  assert.equal(page.element('historyCard').hidden, true);
+  console.log('PASS saved checks never appear under another account on pilot.html, even when the new history cannot be verified (8)');
+
   console.log('PASS pilot.html applies answers only for the account that asked: pending save, overlapping refresh, mid-refresh account change and history for another account');
 })().catch(err => { console.error(err); process.exitCode = 1; });
