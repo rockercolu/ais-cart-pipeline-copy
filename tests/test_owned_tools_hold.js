@@ -36,6 +36,7 @@ function openPage(saved, owner) {
     location: {search: ''}, URLSearchParams, AbortController,
     matchMedia: () => ({matches: false}), console, setInterval, clearInterval, setTimeout, clearTimeout,
     window: {addEventListener: (type, fn) => { if (type === 'storage') page.storageHandler = fn; }},
+    crypto: {randomUUID: () => 'req-' + Math.random().toString(16).slice(2)}, requestAnimationFrame: fn => setTimeout(fn, 0),
     fetch: (url, options) => {
       if (url === '/api/health') return Promise.resolve(reply(200, {mode: 'mock'}));
       if (url === '/api/recommend' && !options) return Promise.resolve(reply(200, {tools: ['Canva']}));
@@ -52,6 +53,7 @@ function openPage(saved, owner) {
       }
       if (url.startsWith('/api/pilot?action=history')) return Promise.resolve(page.history(options));
       if (options && options.body) page.posted.push(JSON.parse(options.body));
+      if (url === '/api/pilot?action=analyze') return new Promise(resolve => { page.finishAnalyze = resolve; });
       return new Promise(() => {});   // analysis requests stay open; only the request body matters here
     },
   });
@@ -364,5 +366,38 @@ const signedInAs = id => reply(200, {user: {id, email: 'tester@example.test'}, c
   assert.match(page.element('pilotAccountStatus').textContent, /changed in another tab/);
 
   console.log('PASS saved checks stay with the account shown (16, 16b)');
+
+  // 17. A kept paid-check request ID belongs to the account it was made for.
+  page = await settledAs([], A, A);
+  const firstId = page.run(`paidRequestIdFor('${A}')`);
+  assert.equal(page.run(`paidRequestIdFor('${A}')`), firstId, 'a retry for the same account reuses its request ID');
+  const otherId = page.run(`paidRequestIdFor('${B}')`);
+  assert.notEqual(otherId, firstId, 'a different account never reuses the first account’s request ID');
+  page.run('resetPaidRequest()');
+  assert.notEqual(page.run(`paidRequestIdFor('${B}')`), otherId, 'a finished check starts fresh');
+  console.log('PASS paid-check request IDs are tied to their account (17)');
+
+  // 18. A paid check finishes after the account changed: its result is not shown under the other account.
+  const paidRun = async switchMidway => {
+    const p = await settledAs([], A, A);
+    p.run('state.image = "data:image/png;base64,AAAA"');
+    p.element('question').value = 'Should I complete this purchase?';
+    p.element('go').onclick();
+    await tick();
+    assert.equal(p.posted.at(-1).expectedUserId, A);
+    if (switchMidway) {
+      p.element('pilotRefresh').onclick(); await tick();
+      p.session.resolve(signedInAs(B)); await tick(); await tick(); await tick();
+    }
+    p.finishAnalyze(reply(200, {verdict: {decision: 'WAIT', headline: 'A private headline', reasons: [], check_before_buying: []}, facts: {}, checks: [], verdict_checks: []}));
+    await tick(); await tick();
+    return p;
+  };
+  page = await paidRun(true);
+  assert.doesNotMatch(page.element('result').innerHTML, /A private headline/, "A's paid result is not shown under B");
+  assert.match(page.element('result').innerHTML, /account changed while this check was running/);
+  page = await paidRun(false);
+  assert.doesNotMatch(page.element('result').innerHTML, /account changed while/, 'without a switch the result is shown normally');
+  console.log('PASS paid results stay with the account that started the check (18)');
   console.log('PASS account tool list held until the session confirms the owner: slow, failed, other-account, same-account, signed-out, unowned, storage-changed-mid-check, other-tab-after-settle, stale load, save-for-account, account-changed-while-saving, account-changed-while-loading and overlapping-refresh cases');
 })().catch(err => { console.error(err); process.exitCode = 1; });

@@ -185,6 +185,9 @@ with patch.dict(os.environ,ENV,clear=True):
    check('Ad checks run until the per-user hourly limit, then refuse before any model call',
          first[0]==200 and second[0]==200 and third[0]==429 and third[2]['error']['code']=='ad_hourly_limit' and fake_ad.call_count==2)
    check('Ad checks never spend credits',provider.balances[OWNER]==8)
+   switched=call('ad','POST',{**ad_body,'expectedUserId':OTHER})
+   check('An ad check for a different account than the cookie is refused without counting against either limit',
+         switched[0]==409 and switched[2]['error']['code']=='account_changed' and fake_ad.call_count==2 and provider.ad_user.get(OWNER)==3)
    other=call('ad','POST',ad_body,who='other');blocked=call('ad','POST',ad_body,who='other')
    check('The shared daily ceiling stops every account once reached',other[0]==200 and blocked[0]==429 and blocked[2]['error']['code']=='ad_daily_limit' and fake_ad.call_count==3)
   with patch.dict(os.environ,{'PILOT_AD_LIMIT_PER_HOUR':'not-a-number','PILOT_AD_LIMIT_PER_DAY':'0'}):

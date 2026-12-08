@@ -3,6 +3,10 @@ const $=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let setup=null,account=null,revision=0,inventory=[],history=[];
 let pendingCheck=null,checkoutRequest=null,renderRun=0,sessionRun=0;
+// Kept request IDs (for safe retries) belong to the account they were made for; a different account gets a new one.
+let pendingCheckUser='',checkoutRequestUser='';
+function checkRequestIdFor(uid){if(!pendingCheck||pendingCheckUser!==uid){pendingCheck=crypto.randomUUID();pendingCheckUser=uid;}return pendingCheck;}
+function checkoutRequestIdFor(uid){if(!checkoutRequest||checkoutRequestUser!==uid){checkoutRequest=crypto.randomUUID();checkoutRequestUser=uid;}return checkoutRequest;}
 async function api(action,method='GET',body){
  const response=await fetch('/api/pilot?action='+action,{method,headers:{'Content-Type':'application/json'},credentials:'same-origin',...(body?{body:JSON.stringify(body)}:{})});
  const data=await response.json();if(!response.ok)throw Object.assign(new Error(data.error?.message||'The request could not be completed.'),{status:response.status,code:data.error?.code,details:data.error||{}});return data;
@@ -40,8 +44,8 @@ $('logout').onclick=async()=>{sessionRun++;try{await api('logout','POST',{});cle
 $('saveTools').onclick=async()=>{try{const tools=[...new Set($('tools').value.split('\n').map(x=>x.trim()).filter(Boolean))];const uid=account?.user?.id;const saved=await api('inventory','PUT',{tools,revision,expectedUserId:uid});if(!uid||saved.userId!==uid||account?.user?.id!==uid){message('Your account changed while saving, so this page was not updated. Refresh to see the right tools.');return;}inventory=saved.tools;revision=saved.revision;message('Tools saved to your account.');}catch(error){message(error.message+' Refresh account to load the latest saved inventory.');}};
 $('importTools').onclick=()=>{try{const owner=localStorage.getItem('aiscart-owned-tools-owner')||'';if(owner&&owner!==account?.user?.id){message('The tool list in this browser belongs to another account, so it was not copied.');return;}$('tools').value=JSON.parse(localStorage.getItem('aiscart-owned-tools')||'[]').filter(x=>typeof x==='string').join('\n');message('Tools copied into the form. Press Save tools to add them to this account.');}catch{message('No readable inventory was found in this browser.');}};
 $('checkout').onclick=async()=>{
- $('checkout').disabled=true;checkoutRequest=checkoutRequest||crypto.randomUUID();
- try{const data=await api('checkout','POST',{requestId:checkoutRequest,expectedUserId:account?.user?.id});const target=new URL(data.url);if(target.protocol!=='https:'||target.hostname!=='checkout.stripe.com')throw new Error('Unexpected checkout address.');location.assign(target.href);}
+ $('checkout').disabled=true;const checkoutUser=account?.user?.id;const requestId=checkoutRequestIdFor(checkoutUser);
+ try{const data=await api('checkout','POST',{requestId,expectedUserId:checkoutUser});const target=new URL(data.url);if(target.protocol!=='https:'||target.hostname!=='checkout.stripe.com')throw new Error('Unexpected checkout address.');location.assign(target.href);}
  catch(error){message(error.message);showAccount();}
 };
 $('refresh').onclick=async()=>{const b=$('refresh');b.disabled=true;b.textContent='Refreshing…';try{await refresh();$('refreshStatus').textContent=account?'Updated '+new Date().toLocaleTimeString()+' · '+account.credits+' sandbox credits available.':'';}finally{b.disabled=false;b.textContent='Refresh account';}};
@@ -106,12 +110,14 @@ $('checkForm').onsubmit=event=>{event.preventDefault();submitCheck(false);};
 async function submitCheck(confirmRepeat){
  const file=$('screenshot').files[0];if(!file||!account)return;
  if(file.size>3000000){message('Choose a screenshot under 3 MB for this pilot.');return;}
- pendingCheck=pendingCheck||crypto.randomUUID();const requestId=pendingCheck,sessionAtStart=sessionRun;
+ const checkUser=account?.user?.id;const requestId=checkRequestIdFor(checkUser),sessionAtStart=sessionRun;
  $('analyze').disabled=true;$('screenshot').disabled=true;$('question').disabled=true;$('working').hidden=false;
  try{
   const image=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(file);});
-  const result=await api('analyze','POST',{requestId,image,question:$('question').value,expectedUserId:account?.user?.id,...(confirmRepeat?{confirmRepeat:true}:{})});
-  if(sessionAtStart!==sessionRun)return;pendingCheck=null;render(result);await refresh();
+  const result=await api('analyze','POST',{requestId,image,question:$('question').value,expectedUserId:checkUser,...(confirmRepeat?{confirmRepeat:true}:{})});
+  if(sessionAtStart!==sessionRun)return;pendingCheck=null;
+  if(account?.user?.id!==checkUser){message('Your account changed while this check was running. It was saved to the account that started it.');await refresh();return;}
+  render(result);await refresh();
  }catch(error){
   if(error.status===409&&error.code==='repeat_confirmation_required'){
    await refresh();if(sessionAtStart===sessionRun)showRepeatWarning(error);

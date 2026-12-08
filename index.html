@@ -583,9 +583,9 @@ $("go").onclick = async () => {
     // Guest: retain the original experimental screenshot tester.
     const paid=pilotSignedIn;
     if(paid && state.image.length>4100000)throw new Error('This pilot accepts screenshots under 3 MB.');
-    if(paid && !paidCheckRequestId)paidCheckRequestId=crypto.randomUUID();
+    const checkUser=pilotUserId;
     const endpoint=paid?'/api/pilot?action=analyze':'/api/analyze';
-    let payload=paid?{requestId:paidCheckRequestId,image:state.image,question,expectedUserId:pilotUserId}:
+    let payload=paid?{requestId:paidRequestIdFor(checkUser),image:state.image,question,expectedUserId:checkUser}:
       {image:state.image,question,review:$("review").value};
     let resp = await fetch(endpoint, {method: "POST", headers, signal: controller.signal,
       credentials:'same-origin',body:JSON.stringify(payload)});
@@ -596,6 +596,11 @@ $("go").onclick = async () => {
     }
     if (run !== state.run) return;                      // a newer screenshot or check replaced this one
     if (!resp.ok) throw data.error || {message: `The server answered with HTTP ${resp.status}.`};
+    if(paid&&pilotUserId!==checkUser){                 // the account changed while the check ran: it belongs to the account that started it
+      resetPaidRequest();refreshPilotOverview().catch(()=>{});
+      $("result").innerHTML=`<h2 id="right-title">Answer</h2><div class="err">Your account changed while this check was running. It was saved to the account that started it and appears in that account's saved checks.</div>`;
+      showAnswerPanel();return;
+    }
     if(paid){resetPaidRequest();refreshPilotOverview().catch(()=>{});}
     state.result = data; state.checkedQuestion = question; state.checkedGoal = $("shopperGoal").value.trim(); state.checkedOwned = JSON.stringify(owned);
     if(paid) renderPilotReceipt(data, question, (Date.now() - t0) / 1000);
@@ -1051,7 +1056,7 @@ $("goAd").onclick = async () => {
     $("result").innerHTML = '<div class="ad-loading" role="status" aria-live="polite"><div><strong>Reading the advertisement…</strong><p>Checking the claims and your saved tools. Promotional claims are not verified facts.</p></div><div class="ad-loading-bottom"><span class="ad-dots" aria-hidden="true"><span></span><span></span><span></span></span><span class="muted">Zero is working…</span></div></div>';
     showAnswerPanel();
     try {
-      const data = await pilotApi("ad","POST",{image:adImageUrl});
+      const data = await pilotApi("ad","POST",{image:adImageUrl,expectedUserId:pilotUserId||undefined});
       if (run !== state.run) return;
 
       if (data.status !== "extracted") {
@@ -1136,8 +1141,14 @@ function renderPilotReceipt(r, question, secs) {
 // Read-only account overview plus explicit inventory sync. Keep the paid pipeline unchanged.
 let pilotInventoryRevision=0;
 let pilotSignedIn=false,pilotUserId='';
-let paidCheckRequestId=null;
-function resetPaidRequest(){paidCheckRequestId=null;}
+// A failed paid check keeps its request ID so a retry can never charge twice. The ID belongs to the account
+// it was made for: after an account change the next check gets a new one instead of a conflict.
+let paidCheckRequestId=null,paidCheckRequestUser='';
+function paidRequestIdFor(uid){
+ if(!paidCheckRequestId||paidCheckRequestUser!==uid){paidCheckRequestId=crypto.randomUUID();paidCheckRequestUser=uid;}
+ return paidCheckRequestId;
+}
+function resetPaidRequest(){paidCheckRequestId=null;paidCheckRequestUser='';}
 
 async function pilotApi(action,method='GET',body){
  const response=await fetch('/api/pilot?action='+encodeURIComponent(action),{
