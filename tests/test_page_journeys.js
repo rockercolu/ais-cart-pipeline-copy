@@ -36,12 +36,30 @@ const spotifyAd = run(`adOwnedComparison({
   product: "Display Ads on Spotify",
   claims: [{text: "Reach your audience with display ads on Spotify"}, {text: "Unlock Incremental Reach"}]
 }, "Reach early-stage founders", ["Squarespace"])`);
-assert.match(spotifyAd, /paid display advertising/);
+assert.match(spotifyAd, /paid advertising \(display, audio, video or podcast\)/);
 assert.match(spotifyAd, /targeting options, minimum spend/);
 assert.doesNotMatch(spotifyAd, /Squarespace|email marketing/);
 const newsletterAd = run(`adOwnedComparison({product: "Example", claims: [{text: "Send email newsletters"}]}, "", ["Squarespace"])`);
 assert.match(newsletterAd, /email marketing and audience growth/);
 assert.match(newsletterAd, /Squarespace/);
+// Paid-ad guidance covers display, audio, video and podcast placements; tools that *make* ads are not placements.
+const capabilitiesOf = (product, text) => JSON.parse(run(`JSON.stringify(AD_CAPABILITIES.filter(c => adCapabilityMatches(c, ${JSON.stringify(text)}, ${JSON.stringify(product)})).map(c => c.label))`));
+const PAID = 'paid advertising (display, audio, video or podcast)', EMAIL = 'email marketing and audience growth';
+for (const text of ['Reach your audience with audio ads on Spotify', 'Advertise on Spotify with video ads', 'Podcast ads that reach new listeners', 'Spotify Ad Studio', 'Run display ads across the web'])
+  assert.ok(capabilitiesOf('Spotify', text).includes(PAID), 'paid-ad guidance for: ' + text);
+assert.ok(!capabilitiesOf('Canva', 'Create video ads in minutes').includes(PAID), 'a tool that makes ads is not an ad placement');
+const audioAd = run(`adOwnedComparison({product: "Spotify Ad Studio", claims: [{text: "Reach your audience with audio ads"}]}, "", ["Squarespace", "Mailchimp"])`);
+assert.match(audioAd, /targeting options, minimum spend/);
+assert.doesNotMatch(audioAd, /email marketing|Mailchimp|Squarespace/, 'Spotify stays a negative case for email marketing');
+// "Audience" and "subscribers" count for email marketing only with email, newsletters or a recognized email tool.
+assert.ok(capabilitiesOf('beehiiv', 'Grow your audience with beehiiv').includes(EMAIL), 'beehiiv is a positive case');
+const beehiivAd = run(`adOwnedComparison({product: "beehiiv", claims: [{text: "Grow your audience"}]}, "", ["Mailchimp"])`);
+assert.match(beehiivAd, /email marketing and audience growth/);
+assert.match(beehiivAd, /Mailchimp/);
+assert.ok(capabilitiesOf('Kit', 'Grow your audience').includes(EMAIL), 'Kit counts as an email tool by product name');
+assert.ok(capabilitiesOf('Example', 'Turn readers into email subscribers').includes(EMAIL));
+assert.ok(!capabilitiesOf('Example', 'Turn readers into subscribers').includes(EMAIL), 'subscribers alone is not email marketing');
+assert.ok(!capabilitiesOf('Starter kit', 'Grow your audience with our starter kit').includes(EMAIL), 'the word kit is not the Kit email tool');
 
 (async () => {
   run('setMode("description")');
