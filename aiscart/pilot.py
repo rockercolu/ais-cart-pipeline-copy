@@ -137,12 +137,15 @@ def handle(method,action,headers,raw):
         if len(raw)>4400000:raise PilotError(413,'too_large','The request is too large.')
         if action=='status' and method=='GET':
             c=config();account_keys=('SUPABASE_URL','SUPABASE_ANON_KEY','SUPABASE_SERVICE_ROLE_KEY','PILOT_ORIGIN','PILOT_ALLOWED_EMAILS')
+            # pilotOrigin is the one public address that accepts account actions; pages on any other address
+            # (a preview build) send people there before they type anything.
             return response(200,{'testOnly':True,'offer':OFFER,'accountsConfigured':all(c[k] for k in account_keys),
+                'pilotOrigin':c['PILOT_ORIGIN'].rstrip('/') or None,
                 'checkoutConfigured':all(c[k] for k in account_keys) and c['STRIPE_SECRET_KEY'].startswith('sk_test_') and bool(c['STRIPE_WEBHOOK_SECRET']),
                 'checkoutSetupChecks':{'accountSettingsPresent':all(c[k] for k in account_keys),'stripeTestKeyFormat':c['STRIPE_SECRET_KEY'].startswith('sk_test_') and len(c['STRIPE_SECRET_KEY'])>12,'webhookSecretFormat':c['STRIPE_WEBHOOK_SECRET'].startswith('whsec_') and len(c['STRIPE_WEBHOOK_SECRET'])>12},
                 'missing':[k for k,v in c.items() if not v]})
         if action=='webhook' and method=='POST':return response(200,webhook(headers,raw))
-        allowed={'signup':{'POST'},'login':{'POST'},'logout':{'POST'},'session':{'GET'},'inventory':{'GET','PUT'},'history':{'GET','DELETE'},'checkout':{'POST'},'analyze':{'POST'},'ad':{'POST'}}
+        allowed={'signup':{'POST'},'login':{'POST'},'reset':{'POST'},'new_password':{'POST'},'logout':{'POST'},'session':{'GET'},'inventory':{'GET','PUT'},'history':{'GET','DELETE'},'checkout':{'POST'},'analyze':{'POST'},'ad':{'POST'}}
         if action not in allowed or method not in allowed[action]:raise PilotError(405,'method_not_allowed','That action or method is not supported.')
         if method!='GET':verify_origin(headers)
         try:body=json.loads(raw or b'{}')
@@ -160,6 +163,37 @@ def handle(method,action,headers,raw):
             # GoTrue is authoritative for identity; never accept a caller-supplied user id.
             response_headers['Set-Cookie']=session_cookie(data)
             return response(200,{'signedIn':True})
+        if action=='reset':
+            # Same answer whether or not the email has an account, so the form can't be used to discover accounts.
+            c=required('SUPABASE_URL','SUPABASE_ANON_KEY','PILOT_ORIGIN','PILOT_ALLOWED_EMAILS')
+            email=body.get('email','')
+            if not isinstance(email,str) or '@' not in email or len(email)>254:raise PilotError(400,'invalid_email','Enter the email you signed up with.')
+            try:allowed_email(email);invited=True
+            except PilotError:invited=False
+            if invited:
+                back=urllib.parse.quote(c['PILOT_ORIGIN'].rstrip('/')+'/pilot.html',safe='')
+                try:sb('/auth/v1/recover?redirect_to='+back,'POST',{'email':email.strip()})
+                except PilotError:raise PilotError(503,'reset_unavailable','We couldn’t send a reset email right now. Wait a minute, then try again.')
+            return response(200,{'sent':True,'message':'If that email has a pilot account, a reset link is on its way. Open it on this device.'})
+        if action=='new_password':
+            # The reset link signs the person in with a short-lived recovery token. Check it with the account
+            # provider, save the new password with it, then keep them signed in.
+            required('SUPABASE_URL','SUPABASE_ANON_KEY','PILOT_ORIGIN','PILOT_ALLOWED_EMAILS')
+            access=body.get('accessToken');refresh_token=body.get('refreshToken','');password=body.get('password','')
+            if not isinstance(access,str) or not access or len(access)>8192 or not isinstance(refresh_token,str) or len(refresh_token)>8192:
+                raise PilotError(400,'reset_link_invalid','That reset link is incomplete. Request a new one.')
+            if not isinstance(password,str) or not 12<=len(password)<=128:raise PilotError(400,'invalid_credentials','Use a password of 12–128 characters.')
+            try:user=sb('/auth/v1/user',token=access)
+            except PilotError as e:
+                if e.status==401:raise PilotError(400,'reset_link_invalid','That reset link has expired or was already used. Request a new one.')
+                raise
+            allowed_email(user.get('email'))
+            try:sb('/auth/v1/user','PUT',{'password':password},token=access)
+            except PilotError as e:
+                if e.status==401:raise PilotError(400,'reset_link_invalid','That reset link has expired or was already used. Request a new one.')
+                raise PilotError(400,'password_not_saved','The new password wasn’t saved. Try a different password, or try again in a minute.')
+            response_headers['Set-Cookie']=session_cookie({'access_token':access,'refresh_token':refresh_token})
+            return response(200,{'passwordUpdated':True})
         if action=='logout':
             try:
                 user,token,_=identity(headers);sb('/auth/v1/logout','POST',{},token=token)

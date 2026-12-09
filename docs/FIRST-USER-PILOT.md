@@ -109,6 +109,19 @@ APP_DIR=$PWD PGHOST=127.0.0.1 PGUSER=postgres bash tests/payment-integration/run
 Provider-double and local-Postgres tests are **not** proof of real provider behavior; the first account and sandbox order are separately verified above.
 The real second-account isolation check and duplicate/unpaid webhook checks remain pending. The phone screenshot predates the local sign-in-message copy fix; the preview is private-pilot infrastructure only.
 
+### Sign-in address and password reset (2026-12-09)
+
+Only `PILOT_ORIGIN` accepts account actions. `status` now returns that address as `pilotOrigin`, and `pilot.html` checks it before enabling the sign-in form: on any other address (a preview build) it moves the person to the same page on the pilot address, so nobody types into a form that can't work. Add `?preview` to a preview link to stay on the preview and look at it; the form stays disabled there and the notice links to the pilot.
+
+**Password reset:** "Email me a reset link" calls `reset`, which asks Supabase to email a link back to `PILOT_ORIGIN/pilot.html`. The answer is the same whether or not the email has an account, and uninvited emails get no email. The link returns with a short-lived recovery token, which the page removes from the address bar at once; the person sets a new password (`new_password`), the server checks the token with Supabase, saves the password and signs them in. Expired or used links send them back to request a new one. If Supabase sends the link to the home page instead, the home page passes it on to `pilot.html`.
+
+**Before relying on it:**
+
+1. In Supabase, Authentication → URL Configuration, make sure `PILOT_ORIGIN/pilot.html` is in the allowed Redirect URLs (the Site URL alone is not enough for the reset link to come back to the pilot page).
+2. Send one real reset email to an invited account and complete it on the pilot address. The workspace tests use doubles and can't send email.
+
+Tests: `tests/test_pilot_signin.js` (page) and the reset checks in `tests/test_pilot.py` (server).
+
 ## Before any paid public release
 
 Decide and approve actual pricing, credit policy, refunds, privacy/terms and support contact. Complete account recovery/deletion flows,

@@ -1161,6 +1161,8 @@ async function pilotApi(action,method='GET',body){
  return data;
 }
 // Only the newest refresh may change the page: an older, slower one must not switch it back to an earlier account.
+// If the account provider sends a password-reset link back to the home page instead of the pilot page, pass it on.
+try{const h=new URLSearchParams(String(location.hash||'').slice(1));if(h.get('type')==='recovery'||h.get('error_code'))location.replace('/pilot.html'+location.hash);}catch{}
 let pilotRefreshSeq=0;
 // The account whose name, credits and saved checks are on screen. They are always shown together, and only
 // after the history has been verified for that account; when the account changes they are cleared first.
