@@ -993,7 +993,8 @@ function render(r, question, secs) {
 const AD_CAPABILITIES = [
   {label:"website building", pattern:/\b(build (?:your |a |my )?websites?|create (?:your |a |my )?websites?|website builder|build (?:web |landing )?pages?|site builder)\b/i, tools:["Squarespace","Webflow","Wix","WordPress","Framer","Shopify","Kajabi","Carrd","GoDaddy"]},
   {label:"digital product or course sales", pattern:/\b(courses?|digital products?|sell your products|online courses?)\b/i, tools:["Kajabi","Teachable","Thinkific","Podia","Gumroad","Shopify","Squarespace"]},
-  {label:"email marketing and audience growth", pattern:/\b(audience|email marketing|newsletter|subscribers|grow your audience|mailing list)\b/i, tools:["Mailchimp","ConvertKit","Kit","Beehiiv","Substack","Kajabi","Squarespace"]},
+  {label:"paid display advertising", pattern:/\b(?:display ads?|display advertising|banner ads?)\b/i, tools:[]},
+  {label:"email marketing and audience growth", pattern:/\b(email marketing|newsletters?|email subscribers?|mailing lists?|email campaigns?)\b/i, tools:["Mailchimp","ConvertKit","Kit","Beehiiv","Substack","Kajabi","Squarespace"]},
   {label:"prospect discovery and outreach", pattern:/\b(prospects?|lead generation|outreach|cold emails?|find customers|book(?:s|ing)? (?:the |sales )?calls?|book(?:s|ing)? meetings|writes? (?:the |outreach )?emails?|finds? (?:the )?people who need|writes? (?:the )?emails?|books? (?:the )?calls?)\b/i, tools:["Apollo","Clay","Instantly","Lemlist","HubSpot","Explee AI"]},
   {label:"creative content production", pattern:/\b(create (your )?content|content creation|generate videos?|make videos?|design graphics)\b/i, tools:["Canva","Adobe Express","Descript","OpenArt","CapCut"]}
 ];
@@ -1001,14 +1002,17 @@ function adOwnedComparison(x, goal, inventory = owned) {
   const product = String(x.product || x.advertiser || "").trim();
   const exact = inventory.filter(t => t.toLowerCase() === product.toLowerCase());
   const claims = (x.claims || []).map(c => String(c.text || ""));
-  const claimText = claims.join(" ") + " " + (x.offers || []).join(" ");
-  const overlaps = AD_CAPABILITIES.filter(c => c.pattern.test(claimText)).map(c => ({
+  const claimText = [product, ...claims, ...(x.offers || [])].join(" ");
+  const capabilities = AD_CAPABILITIES.filter(c => c.pattern.test(claimText));
+  const overlaps = capabilities.map(c => ({
     capability:c.label,
     tools:inventory.filter(t => c.tools.some(n => n.toLowerCase() === t.toLowerCase()) && t.toLowerCase() !== product.toLowerCase())
   })).filter(c => c.tools.length);
-  const assessed = AD_CAPABILITIES.filter(c => c.pattern.test(claimText)).map(c => c.label);
+  const assessed = capabilities.map(c => c.label);
+  const displayAd = assessed.includes("paid display advertising");
   return `<h3>Compare with tools you already have</h3>
     ${goal ? `<p><strong>Your intended use:</strong> ${esc(goal)}</p>` : '<p class="muted">Add what you would use it for to make the comparison more useful.</p>'}
+    ${displayAd ? `<p><strong>Audience fit:</strong> The ad does not establish whether you can reach your intended audience. Verify targeting options, minimum spend, and how you can measure sign-ups or another conversion.</p>` : ""}
     ${!inventory.length ? '<p>No tools found in the inventory used for this comparison.</p>' : ""}
     ${exact.length ? `<p><strong>Already listed:</strong> ${esc(exact.join(", "))} is in your inventory. Check whether you are already subscribed before buying again.</p>` : ""}
     ${overlaps.length ? `<p><strong>Potential functional overlap — verify before buying:</strong></p><ul>${overlaps.map(c=>`<li><strong>${esc(c.capability)}:</strong> ${esc(c.tools.join(", "))} — compare actual features, plan limits and pricing.</li>`).join("")}</ul>` : `<p>No potential overlap identified from ${inventory.length ? "the recognized ad claims and saved tool names" : "your inventory"}. This does not establish that the product is unique or necessary.</p>`}
