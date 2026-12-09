@@ -1,0 +1,54 @@
+# Payment integration tests from LuMATH (tests/payment-integration/): race tests on a real Postgres 16,
+# signed webhook cases through the real handler, and two negative controls (findings 6 and 8).
+name: Payment integration tests
+on:
+  push:
+    branches: [work/first-user-pilot]
+    paths:
+      - 'migrations/**'
+      - 'aiscart/pilot.py'
+      - 'tests/payment-integration/**'
+      - '.github/workflows/payment-tests.yml'
+  pull_request:
+    paths:
+      - 'migrations/**'
+      - 'aiscart/pilot.py'
+      - 'tests/payment-integration/**'
+      - '.github/workflows/payment-tests.yml'
+jobs:
+  payment-tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          # The default user is a superuser, which the tests need to create the Supabase roles.
+          # "trust" means no password is involved anywhere.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # psql, createdb and pgbench come from the client and contrib packages.
+      - name: Install PostgreSQL client tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client postgresql-contrib
+          command -v pgbench || ls /usr/lib/postgresql/*/bin/pgbench
+      - run: pip install -r tests/payment-integration/requirements.txt
+      - name: Run the payment tests
+        env:
+          APP_DIR: ${{ github.workspace }}
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          RUNS: '5'
+        run: bash tests/payment-integration/run_all.sh

@@ -18,6 +18,29 @@ OFFER = {'id':'pilot_checks','name':"AI’sCart pilot — 10 screenshot checks",
          'billing':'one_time','renewal':'None','expiry':'No expiry in this pilot','testOnly':True,
          'pricingNote':'Sample sandbox price, not an approved public offer.'}
 
+AD_LIMIT_PER_HOUR_DEFAULT=60
+AD_LIMIT_PER_DAY_DEFAULT=500
+
+
+def limit_from_env(name,default):
+    try:value=int(os.environ.get(name,'').strip() or default)
+    except ValueError:return default
+    return value if value>=1 else default
+
+
+def check_ad_limit(uid):
+    """The ad check is free during wider testing, so its model cost is capped in the database: per user per
+    hour, and across all users per day. Shared by every Vercel instance (LuMATH finding 11)."""
+    hourly=limit_from_env('PILOT_AD_LIMIT_PER_HOUR',AD_LIMIT_PER_HOUR_DEFAULT)
+    daily=limit_from_env('PILOT_AD_LIMIT_PER_DAY',AD_LIMIT_PER_DAY_DEFAULT)
+    result=rpc('pilot_count_ad_call',{'p_user':uid,'p_hourly_limit':hourly,'p_daily_limit':daily}) or {}
+    if result.get('allowed') is True:return
+    scope='daily' if result.get('scope')=='daily' else 'user'
+    print(json.dumps({'event':'pilot_ad_limit_refused','scope':scope,'calls':result.get('calls'),'limit':result.get('limit')}),flush=True)
+    if scope=='daily':raise PilotError(429,'ad_daily_limit','The pilot has reached today’s limit for ad checks. Please try again tomorrow.')
+    raise PilotError(429,'ad_hourly_limit','You’ve reached the hourly limit for ad checks. Please try again in a little while.')
+
+
 class PilotError(Exception):
     def __init__(self,status,code,message): self.status,self.code,self.message=status,code,message
 
@@ -145,6 +168,12 @@ def handle(method,action,headers,raw):
             return response(200,{'signedOut':True})
         user,token,new_cookie=identity(headers);uid=user['id']
         if new_cookie:response_headers['Set-Cookie']=new_cookie
+        # A page sends the account it is showing. If the cookie now belongs to someone else (another tab
+        # signed in as a different account), refuse rather than write to or charge the wrong account. This
+        # value is only ever used to refuse; the cookie stays the sole source of identity.
+        expected=body.get('expectedUserId')
+        if expected is not None and expected!=uid:
+            raise PilotError(409,'account_changed','You are signed in as a different account in another tab. Refresh this page before continuing.')
         if action=='session':
             # First authenticated session provisions a zero-credit account without manual SQL.
             sb('/rest/v1/pilot_accounts?on_conflict=user_id','POST',{'user_id':uid},privileged=True,prefer='resolution=ignore-duplicates,return=minimal')
@@ -154,23 +183,24 @@ def handle(method,action,headers,raw):
         if action=='inventory':
             if method=='GET':
                 rows=sb('/rest/v1/pilot_inventory?user_id=eq.'+uid+'&select=tools,revision',token=token)
-                return response(200,rows[0] if rows else {'tools':[],'revision':0})
+                return response(200,{**(rows[0] if rows else {'tools':[],'revision':0}),'userId':uid})
             tools=body.get('tools');revision=body.get('revision')
             if not isinstance(tools,list) or len(tools)>30 or any(not isinstance(t,str) or not t.strip() or len(t)>60 for t in tools) or type(revision)!=int or revision<0:
                 raise PilotError(400,'invalid_inventory','Use up to 30 tool names and the current inventory revision.')
-            return response(200,rpc('pilot_set_inventory',{'p_user':uid,'p_tools':list(dict.fromkeys(t.strip() for t in tools)),'p_revision':revision}))
+            saved=rpc('pilot_set_inventory',{'p_user':uid,'p_tools':list(dict.fromkeys(t.strip() for t in tools)),'p_revision':revision})
+            return response(200,{**saved,'userId':uid})
         if action=='history':
             if method=='DELETE':
                 record=valid_id(body.get('id'))
                 sb('/rest/v1/pilot_checks?id=eq.'+record+'&user_id=eq.'+uid,'DELETE',token=token,prefer='return=representation')
                 return response(200,{'deleted':True})
-            return response(200,{'checks':sb('/rest/v1/pilot_checks?user_id=eq.'+uid+'&select=id,question,result,created_at&order=created_at.desc&limit=30',token=token)})
+            return response(200,{'checks':sb('/rest/v1/pilot_checks?user_id=eq.'+uid+'&select=id,question,result,created_at&order=created_at.desc&limit=30',token=token),'userId':uid})
         if action=='checkout':return response(200,checkout(uid,valid_id(body.get('requestId'))))
         if action=='ad':
-            from .web import _decode_image, _rate_limited
+            from .web import _decode_image
             from .ad import extract_ad
             from .meta import client_from_env
-            if _rate_limited(headers):raise PilotError(429,'rate_limited','Too many requests; try again later.')
+            check_ad_limit(uid)
             try:image,mime=_decode_image(body.get('image'))
             except ValueError as e:raise PilotError(400,'invalid_image',str(e))
             client=client_from_env()

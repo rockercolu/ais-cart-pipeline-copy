@@ -68,6 +68,44 @@ node tests/test_page_journeys.js
 
 Latest local run (2026-11-25): `python3 tests/test_pilot.py` passed all 30 provider-double checks; `npm run test:pilot:sql` passed all 19 Postgres migration/RLS/ledger checks. Duplicate and unpaid webhook cases pass locally; a real Stripe webhook replay was not performed.
 
+### Wider-testing fixes from the LuMATH review (2026-12-08)
+
+LuMATH's go/no-go assessment of commit `76664ea` listed five fixes before wider testing. Four are code and are on branch `amir/pilot-hardening`; finding 4 (keys on old branches, old deployments) is Vercel and provider configuration.
+
+| Finding | Change |
+| --- | --- |
+| 6 | Both test workflows run on pushes to `work/first-user-pilot`, and on pull requests. |
+| 8 | LuMATH's payment integration tests live in `tests/payment-integration/` and run in CI (`.github/workflows/payment-tests.yml`) on a real Postgres 16: race tests, signed webhook cases, two negative controls, and a race test for the ad limit. |
+| 7 | A signed-out check on the main page asks the visitor to sign in to the pilot instead of asking for an access token. |
+| 11 | The pilot ad check stays free but is limited in the database: `PILOT_AD_LIMIT_PER_HOUR` per user (default 60) and `PILOT_AD_LIMIT_PER_DAY` for all users together (default 500). Needs `migrations/003_ad_usage_limit.sql`. |
+| 13 | A browser tool list loaded from or saved to an account remembers that account. Another account never sees it, and signing out clears it. A list typed while signed out is kept. The main page holds an account's list until the session confirms that account, compares against the owner captured at page load, and goes read-only if another tab changes the stored list. |
+| 13 (follow-up) | Requests that change account data (saving tools, paid checks, checkout, deleting a saved check) send `expectedUserId`. If the session cookie now belongs to a different account, the server refuses with 409 `account_changed` instead of acting for the wrong account. Inventory responses include `userId`. |
+
+### Account consistency rules (both pages)
+
+The session cookie is shared by every tab, so another tab can switch accounts at any time. These rules cover every pilot request on `index.html` and `pilot.html`:
+
+1. **Requests that change account data say which account they are for.** Saving tools, paid checks (including "check again"), checkout, deleting a saved check and the ad check send `expectedUserId`. The server refuses with 409 `account_changed` when the cookie belongs to someone else. It only ever refuses; the cookie stays the identity.
+2. **Answers name their account.** `inventory` and `history` include `userId`.
+3. **An answer is applied only for the account that asked.** Each handler captures the account when it starts and applies the answer only if the answer's `userId` and the page's current account still match: refresh (inventory and history), save tools, load tools, the ad check's tools, and paid check results.
+4. **Only the newest refresh may change the page.** An older, slower refresh cannot switch the page back to an earlier account.
+5. **Kept request IDs belong to their account.** A failed paid check or checkout keeps its request ID so a retry can never charge twice; a different account gets a new ID.
+6. **The browser tool list has an owner.** It is held until the session confirms that owner (captured at page load), cleared on sign-out or for a different account, never overwritten for another owner, and read-only when another tab changes it.
+7. **An account's name, credits and saved checks are shown together, and only once verified.** When a refresh finds a different account, the page clears what it was showing first, then shows the new account's details and history together after they are verified for it. If they can't be verified, it shows no account's details and asks for a page refresh, and the main page won't start a paid check until an account is verified on screen.
+
+Tests: `tests/test_owned_tools_hold.js` (main page), `tests/test_pilot_page_account.js` (pilot.html) and the `account_changed` checks in `tests/test_pilot.py`.
+
+**Deploy order.** Run `migrations/003_ad_usage_limit.sql` in the Supabase SQL editor before deploying this branch. Until it exists, the ad check fails closed (503) rather than running without a limit. The migration is safe to run more than once.
+
+Run the payment tests locally with a Postgres 16 superuser:
+
+```sh
+pip install -r tests/payment-integration/requirements.txt
+APP_DIR=$PWD PGHOST=127.0.0.1 PGUSER=postgres bash tests/payment-integration/run_all.sh
+```
+
+`KNOWN GAP` lines are current behaviour still to change (payment-mismatch status, refunds and disputes). They are reported, not failed; money is still checked in every case.
+
 Provider-double and local-Postgres tests are **not** proof of real provider behavior; the first account and sandbox order are separately verified above.
 The real second-account isolation check and duplicate/unpaid webhook checks remain pending. The phone screenshot predates the local sign-in-message copy fix; the preview is private-pilot infrastructure only.
 

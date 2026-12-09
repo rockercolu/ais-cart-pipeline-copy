@@ -1,12 +1,14 @@
 name: Pilot regression tests
 on:
   push:
-    branches: [work/pilot-fixes-sync]
+    # The pilot branch holds the money code, so every push to it runs the tests (LuMATH finding 6).
+    branches: [work/first-user-pilot]
   pull_request:
     paths:
       - 'aiscart/**'
       - 'api/**'
       - 'pilot.js'
+      - 'pilot.html'
       - 'index.html'
       - 'tests/**'
       - 'migrations/**'
@@ -24,5 +26,7 @@ jobs:
           node-version: '22'
       - run: python tests/test_pilot.py
       - run: node tests/test_page_journeys.js
+      - run: node tests/test_owned_tools_hold.js
+      - run: node tests/test_pilot_page_account.js
       - run: npm install --no-save --ignore-scripts
       - run: npm run test:pilot:sql
