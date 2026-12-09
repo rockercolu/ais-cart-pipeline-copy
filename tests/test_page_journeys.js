@@ -32,6 +32,17 @@ const ctx = vm.createContext({
 });
 vm.runInContext(script, ctx);
 const run = code => vm.runInContext(code, ctx);
+const spotifyAd = run(`adOwnedComparison({
+  product: "Display Ads on Spotify",
+  claims: [{text: "Reach your audience with display ads on Spotify"}, {text: "Unlock Incremental Reach"}]
+}, "Reach early-stage founders", ["Squarespace"])`);
+assert.match(spotifyAd, /paid display advertising/);
+assert.match(spotifyAd, /targeting options, minimum spend/);
+assert.doesNotMatch(spotifyAd, /Squarespace|email marketing/);
+const newsletterAd = run(`adOwnedComparison({product: "Example", claims: [{text: "Send email newsletters"}]}, "", ["Squarespace"])`);
+assert.match(newsletterAd, /email marketing and audience growth/);
+assert.match(newsletterAd, /Squarespace/);
+
 (async () => {
   run('setMode("description")');
   assert.equal(element('descriptionSteps').hidden, false);
