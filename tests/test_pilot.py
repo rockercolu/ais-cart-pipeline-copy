@@ -14,6 +14,7 @@ ENV={'SUPABASE_URL':'https://supabase.example.test','SUPABASE_ANON_KEY':'anon-te
      'STRIPE_SECRET_KEY':'sk_test_fixture','STRIPE_WEBHOOK_SECRET':'whsec_fixture','MOCK':'1'}
 class Providers:
  def __init__(self):
+  self.recovered=[];self.recover_fails=False;self.passwords={};self.password_rejected=False
   self.calls=[];self.users={OWNER:'owner@example.test',OTHER:'other@example.test'};self.balances={};self.inventory={};self.history={};self.orders={};self.usage={};self.sessions={};self.keys={};self.ad_user={};self.ad_daily=0
  def __call__(self,method,url,headers,body=None,form=False):
   self.calls.append((method,url,body));path=urlparse(url).path;q=parse_qs(urlparse(url).query)
@@ -22,8 +23,15 @@ class Providers:
    if path in ('/auth/v1/signup','/auth/v1/token'):
     if body.get('refresh_token'):return {'access_token':'token-owner','refresh_token':'refresh-owner'}
     key='owner' if body.get('email')=='owner@example.test' else 'other';return {'access_token':'token-'+key,'refresh_token':'refresh-'+key}
+   if path=='/auth/v1/recover':
+    self.recovered.append((body.get('email'),q.get('redirect_to',[''])[0]))
+    if self.recover_fails:raise pilot.PilotError(503,'provider_unavailable','Down')
+    return {}
    if path=='/auth/v1/user':
     if not uid:raise pilot.PilotError(401,'expired','Expired')
+    if method=='PUT':
+     if self.password_rejected:raise pilot.PilotError(503,'provider_unavailable','Rejected')
+     self.passwords[uid]=body['password']
     return {'id':uid,'email':self.users[uid]}
    if path=='/auth/v1/logout':return {}
    if path.startswith('/rest/v1/rpc/'):
@@ -193,6 +201,30 @@ with patch.dict(os.environ,ENV,clear=True):
   with patch.dict(os.environ,{'PILOT_AD_LIMIT_PER_HOUR':'not-a-number','PILOT_AD_LIMIT_PER_DAY':'0'}):
    check('Invalid ad limits fall back to safe defaults',pilot.limit_from_env('PILOT_AD_LIMIT_PER_HOUR',60)==60 and pilot.limit_from_env('PILOT_AD_LIMIT_PER_DAY',500)==500)
   check('Ad checks require sign-in',call('ad','POST',ad_body,who=False)[0]==401)
+  # Sign-in address and password reset.
+  check('Status names the one address that accepts account actions',call('status',who=False)[2]['pilotOrigin']==ENV['PILOT_ORIGIN'])
+  status,_,data=call('reset','POST',{'email':'owner@example.test'},who=False)
+  check('Password reset asks the account provider for a link back to the pilot page',
+        status==200 and data['sent'] and provider.recovered[-1]==('owner@example.test',ENV['PILOT_ORIGIN']+'/pilot.html'))
+  sent=len(provider.recovered);status,_,stranger=call('reset','POST',{'email':'uninvited@example.test'},who=False)
+  check('A reset for an uninvited email gets the same answer and sends nothing',status==200 and stranger==data and len(provider.recovered)==sent)
+  sent=len(provider.recovered)
+  check('A reset from another address is refused before any email is sent',
+        call('reset','POST',{'email':'owner@example.test'},who=False,extra={'Origin':'https://preview.example.test'})[0]==403 and len(provider.recovered)==sent)
+  check('A reset needs an email',call('reset','POST',{'email':'nope'},who=False)[0]==400)
+  provider.recover_fails=True;status,_,data=call('reset','POST',{'email':'owner@example.test'},who=False);provider.recover_fails=False
+  check('A provider failure says to try again, without provider details',status==503 and data['error']['code']=='reset_unavailable')
+  status,headers,data=call('new_password','POST',{'accessToken':'token-owner','refreshToken':'refresh-owner','password':'a-brand-new-password'},who=False)
+  check('A valid reset link saves the new password and signs the person in',
+        status==200 and data['passwordUpdated'] and provider.passwords[OWNER]=='a-brand-new-password' and 'HttpOnly' in headers['Set-Cookie'] and 'token-owner' not in json.dumps(data))
+  status,headers,data=call('new_password','POST',{'accessToken':'expired-token','password':'a-brand-new-password'},who=False)
+  check('An expired reset link is refused with a clear message and no cookie',status==400 and data['error']['code']=='reset_link_invalid' and 'Set-Cookie' not in headers)
+  check('A short new password is refused before the provider is called',call('new_password','POST',{'accessToken':'token-owner','password':'short'},who=False)[0]==400)
+  check('A reset without a token is refused',call('new_password','POST',{'password':'a-brand-new-password'},who=False)[2]['error']['code']=='reset_link_invalid')
+  provider.password_rejected=True;status,headers,data=call('new_password','POST',{'accessToken':'token-owner','password':'a-brand-new-password'},who=False);provider.password_rejected=False
+  check('A password the provider rejects is reported, with no cookie set',status==400 and data['error']['code']=='password_not_saved' and 'Set-Cookie' not in headers)
+  check('Setting a new password from another address is refused',
+        call('new_password','POST',{'accessToken':'token-owner','password':'a-brand-new-password'},who=False,extra={'Origin':'https://preview.example.test'})[0]==403)
   status,headers,_=call('logout','POST',{});check('Logout clears session cookie',status==200 and 'Max-Age=0' in headers['Set-Cookie'])
   status,headers,_=call('session',extra={'Cookie':cookie('expired-token')});check('Expired session refreshes server-side',status==200 and 'Set-Cookie' in headers)
 with patch.dict(os.environ,{},clear=True):

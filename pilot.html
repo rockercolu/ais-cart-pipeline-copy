@@ -11,7 +11,11 @@
 <form id="authForm"><label>Email<input id="email" type="email" autocomplete="username" maxlength="254" required disabled></label>
 <label>Password<input id="password" type="password" autocomplete="current-password" minlength="12" maxlength="128" required disabled></label>
 <p class="hint">Use at least 12 characters. Your account provider handles password storage.</p>
-<div class="buttons"><button id="login" type="submit" disabled>Sign in</button><button id="signup" type="button" class="secondary" disabled>Create account</button></div></form></section>
+<div class="buttons"><button id="login" type="submit" disabled>Sign in</button><button id="signup" type="button" class="secondary" disabled>Create account</button></div>
+<p class="hint">Forgot your password? Enter your email above, then <button id="forgot" type="button" class="secondary" disabled>Email me a reset link</button></p></form></section>
+<section class="card" id="resetCard" hidden><h2>Set a new password</h2><p>You opened a password reset link. Choose a new password to finish signing in.</p>
+<form id="resetForm"><label>New password<input id="newPassword" type="password" autocomplete="new-password" minlength="12" maxlength="128" required disabled></label>
+<p class="hint">Use at least 12 characters.</p><div class="buttons"><button id="saveNewPassword" type="submit" disabled>Save new password</button></div></form></section>
 <section class="card" id="accountCard" hidden><div class="row"><h2>Your account</h2><button id="logout" class="secondary">Sign out</button></div><p id="who"></p>
 <div class="balance"><strong id="credits">0</strong><span>sandbox checks available</span></div>
 <label>Your tool inventory<textarea id="tools" rows="5" placeholder="Canva&#10;ElevenLabs&#10;Squarespace"></textarea></label>

@@ -2,6 +2,18 @@
 const $=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let setup=null,account=null,revision=0,inventory=[],history=[];
+// A password reset link returns here with a short-lived recovery token in the address fragment. Take it out of the
+// address bar straight away, so it isn't left in the browser history or shared by copying the link.
+let recovery=(()=>{
+ const hash=new URLSearchParams(String(location.hash||'').slice(1));
+ const found=hash.get('type')==='recovery'&&hash.get('access_token')?{accessToken:hash.get('access_token'),refreshToken:hash.get('refresh_token')||''}
+  :hash.get('error_code')?{expired:true}:null;
+ if(found)try{window.history.replaceState(null,'',location.pathname+location.search);}catch{}   // window.: this file has its own `history`
+ return found;
+})();
+// Only the configured pilot address accepts account actions. On any other address (a preview build), send people
+// there before they can type anything; add ?preview to a preview link to look at the page without being moved.
+function wrongAddress(){return !!setup?.pilotOrigin&&location.origin!==setup.pilotOrigin;}
 let pendingCheck=null,checkoutRequest=null,renderRun=0,sessionRun=0;
 // Kept request IDs (for safe retries) belong to the account they were made for; a different account gets a new one.
 let pendingCheckUser='',checkoutRequestUser='';
@@ -14,7 +26,8 @@ async function api(action,method='GET',body){
 function message(text){$('message').textContent=text;$('message').hidden=false;}
 function offer(){const item=setup.offer;$('offerName').textContent=item.name;$('offerCredits').textContent=item.credits;$('offerAmount').textContent=new Intl.NumberFormat('en-US',{style:'currency',currency:item.currency}).format(item.amount/100);}
 function showAccount(){
- $('signinCard').hidden=!!account;$('accountCard').hidden=!account;$('workbench').hidden=!account;$('historyCard').hidden=!account;
+ const resetting=!!recovery?.accessToken;
+ $('signinCard').hidden=!!account||resetting;$('resetCard').hidden=!resetting;$('accountCard').hidden=!account;$('workbench').hidden=!account;$('historyCard').hidden=!account;
  $('checkout').disabled=!account||!setup.checkoutConfigured;
  $('checkout').textContent=!setup.checkoutConfigured?'Payment setup pending':account?'Open Stripe sandbox checkout':'Sign in to test checkout';
  $('checkoutHint').textContent=!setup.checkoutConfigured?'The sample offer is ready for review. Payment services still need connecting.':account?'Test payments only. Never enter a real card in a sandbox checkout.':'Sign in first so test credits reach your account.';
@@ -41,6 +54,23 @@ async function authenticate(action){
  catch(error){message(error.message);}finally{$('login').disabled=$('signup').disabled=!setup.accountsConfigured;}
 }
 $('authForm').onsubmit=event=>{event.preventDefault();authenticate('login');};$('signup').onclick=()=>authenticate('signup');
+$('forgot').onclick=async()=>{
+ if(!$('email').value.trim()||!$('email').checkValidity()){message('Enter the email you signed up with, then choose Email me a reset link.');$('email').focus();return;}
+ $('forgot').disabled=true;
+ try{message((await api('reset','POST',{email:$('email').value.trim()})).message);}
+ catch(error){message(error.message);}finally{$('forgot').disabled=!setup.accountsConfigured;}
+};
+$('resetForm').onsubmit=async event=>{
+ event.preventDefault();if(!$('resetForm').reportValidity())return;
+ $('saveNewPassword').disabled=$('newPassword').disabled=true;
+ try{
+  await api('new_password','POST',{...recovery,password:$('newPassword').value});
+  recovery=null;$('newPassword').value='';message('Your new password is saved and you’re signed in.');await refresh();
+ }catch(error){
+  message(error.message);
+  if(error.code==='reset_link_invalid'){recovery=null;$('newPassword').value='';showAccount();}
+ }finally{$('saveNewPassword').disabled=$('newPassword').disabled=!recovery;}
+};
 function clearAccountBrowserTools(){try{if(localStorage.getItem('aiscart-owned-tools-owner')){localStorage.setItem('aiscart-owned-tools','[]');localStorage.setItem('aiscart-owned-tools-owner','');}}catch{}}
 $('logout').onclick=async()=>{sessionRun++;try{await api('logout','POST',{});clearAccountBrowserTools();account=null;history=[];renderRun++;$('history').textContent='';$('answer').textContent='';$('tools').value='';$('preview').hidden=true;$('screenshot').value='';pendingCheck=null;showAccount();message('Signed out.');}catch(error){message(error.message);}};
 $('saveTools').onclick=async()=>{try{const tools=[...new Set($('tools').value.split('\n').map(x=>x.trim()).filter(Boolean))];const uid=account?.user?.id;const saved=await api('inventory','PUT',{tools,revision,expectedUserId:uid});if(!uid||saved.userId!==uid||account?.user?.id!==uid){message('Your account changed while saving, so this page was not updated. Refresh to see the right tools.');return;}inventory=saved.tools;revision=saved.revision;message('Tools saved to your account.');}catch(error){message(error.message+' Refresh account to load the latest saved inventory.');}};
@@ -127,9 +157,19 @@ async function submitCheck(confirmRepeat){
  }finally{$('working').hidden=true;$('screenshot').disabled=false;$('question').disabled=false;$('analyze').disabled=!account||account.credits<1;}
 }
 (async()=>{
- try{setup=await api('status');offer();$('email').disabled=$('password').disabled=$('login').disabled=$('signup').disabled=!setup.accountsConfigured;
+ try{setup=await api('status');offer();
+  if(wrongAddress()){
+   const target=setup.pilotOrigin+location.pathname+location.search;
+   if(!new URLSearchParams(location.search).has('preview')){$('notice').textContent='Taking you to the pilot’s sign-in page…';location.replace(target);return;}
+   $('notice').textContent='This is a preview build. Sign-in and account actions only work at the pilot’s address: ';
+   const link=document.createElement('a');link.href=setup.pilotOrigin+location.pathname;link.textContent=setup.pilotOrigin+location.pathname;$('notice').append(link);
+   showAccount();return;
+  }
+  $('email').disabled=$('password').disabled=$('login').disabled=$('signup').disabled=$('forgot').disabled=!setup.accountsConfigured;
+  $('newPassword').disabled=$('saveNewPassword').disabled=!(setup.accountsConfigured&&recovery?.accessToken);
+  if(recovery?.expired)message('That reset link has expired or was already used. Enter your email and choose Email me a reset link to get a new one.');
   $('notice').textContent=setup.accountsConfigured?'Private pilot: sandbox payments only. Credits and saved checks are tied to your account.':'The first-user pilot is built for review. Account and payment services have not been connected, so sign-up, sign-in and checkout are unavailable here.';
-  if(setup.accountsConfigured)await refresh();else showAccount();
+  if(setup.accountsConfigured&&!recovery?.accessToken)await refresh();else showAccount();
   if(new URLSearchParams(location.search).get('checkout'))message('Returned from checkout. Refresh your account to see credits confirmed by the payment service; this return URL does not prove payment.');
  }catch(error){$('notice').textContent='Pilot setup could not be checked. '+error.message;}
 })();
