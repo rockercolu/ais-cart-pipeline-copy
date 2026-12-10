@@ -6,8 +6,6 @@ import base64
 import binascii
 import json
 import os
-import threading
-import time
 
 from .analyze import StepError, VERSIONS, analyze, settings_from_env
 from .ad import extract_ad
@@ -16,8 +14,6 @@ from .meta import MetaError, client_from_env
 
 MAX_BODY = int(os.environ.get("MAX_BODY_BYTES", "4400000"))  # Vercel caps request bodies at 4.5 MB
 MIMES = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF8": "image/gif"}
-
-_hits, _lock = {}, threading.Lock()
 
 
 def _json(status, obj, extra=None):
@@ -50,19 +46,22 @@ def _authorized(headers):
     return auth == f"Bearer {token}" or (_header(headers, "X-Service-Token") or "") == token
 
 
-def _rate_limited(headers):
-    limit = int(os.environ.get("RATE_LIMIT_PER_HOUR", "60") or 0)
-    if limit <= 0:
-        return False
-    ip = (_header(headers, "X-Forwarded-For") or _header(headers, "X-Real-Ip") or "local").split(",")[0].strip()
-    now = time.time()
-    with _lock:
-        recent = [t for t in _hits.get(ip, []) if now - t < 3600]
-        if len(recent) >= limit:
-            _hits[ip] = recent
-            return True
-        _hits[ip] = recent + [now]
-    return False
+def _model_limit_error(client):
+    """One shared hourly ceiling for live public API requests, across routes and instances.
+    Sample mode makes no model calls. Never fall back to a per-instance counter on failure.
+    """
+    if client.mode == "mock":
+        return None
+    from .pilot import PilotError, limit_from_env, rpc
+    try:
+        result = rpc("api_count_model_request", {"p_limit": limit_from_env("RATE_LIMIT_PER_HOUR", 60)})
+    except PilotError:
+        return _error(503, "rate_limit_unavailable", "The service is temporarily unavailable. Please try again later.")
+    if not isinstance(result, dict) or type(result.get("allowed")) is not bool:
+        return _error(503, "rate_limit_unavailable", "The service is temporarily unavailable. Please try again later.")
+    if not result["allowed"]:
+        return _json(429, {"error": {"code": "rate_limited", "message": "The service has reached its hourly limit. Please try again later."}}, {"Retry-After": "3600"})
+    return None
 
 
 def _decode_image(value):
@@ -112,8 +111,6 @@ def handle(method, path, headers, body):
                       "This preview requires an access token. Open Settings and enter its SERVICE_TOKEN before submitting.")
     if len(body) > MAX_BODY:
         return _error(413, "too_large", f"Request is {len(body)} bytes; the limit is {MAX_BODY}. Send a smaller or JPEG screenshot.")
-    if _rate_limited(headers):
-        return _error(429, "rate_limited", "Too many requests from this address in the last hour.")
     if path == "/api/goal":
         return _goal(body)
     try:
@@ -127,6 +124,9 @@ def handle(method, path, headers, body):
         client = client_from_env()
         if client is None:
             return _error(503, "not_configured", "A model key is required to extract advertising claims.")
+        limited = _model_limit_error(client)
+        if limited is not None:
+            return limited
         try:
             return _json(200, extract_ad(image, mime, client))
         except MetaError as e:
@@ -137,6 +137,9 @@ def handle(method, path, headers, body):
     client = client_from_env()
     if client is None:
         return _error(503, "not_configured", "MODEL_API_KEY is not set on the server. Set it, or set MOCK=1 to try the sample screenshots.")
+    limited = _model_limit_error(client)
+    if limited is not None:
+        return limited
     try:
         result = analyze(image, mime, req.get("question"), client, settings_from_env(), review)
     except StepError as e:
@@ -165,6 +168,9 @@ def _goal(body):
     client = client_from_env()
     if client is None:
         return _error(503, "not_configured", "MODEL_API_KEY is not set on the server. Set it, or set MOCK=1 for sample answers.")
+    limited = _model_limit_error(client)
+    if limited is not None:
+        return limited
     try:
         return _json(200, interpret_goal(goal, client, settings_from_env(), owned, version))
     except MetaError as e:

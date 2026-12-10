@@ -48,6 +48,7 @@ create_db "$HOOK_DB" || { echo "ERROR: could not prepare $HOOK_DB"; exit 2; }
 step "concurrency: simultaneous calls on separate connections" env PGDATABASE="$CONC_DB" bash "$here/concurrency/run_races.sh"
 step "webhook: replays, duplicates, forged and mismatched events" env PGDATABASE="$HOOK_DB" python "$here/webhook/harness.py"
 step "ad limit: simultaneous calls on separate connections" env PGDATABASE="$CONC_DB" python "$here/ad_limit/race_ad_limit.py"
+step "public API limit: simultaneous calls on separate connections" env PGDATABASE="$CONC_DB" python "$here/ad_limit/race_public_limit.py"
 if [ "$WITH_CONTROLS" = 1 ]; then
   step "controls: each must break" bash "$here/controls/run_controls.sh"
 fi

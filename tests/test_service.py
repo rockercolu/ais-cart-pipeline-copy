@@ -40,6 +40,11 @@ class FakeMeta(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path.endswith('/rest/v1/rpc/api_count_model_request'):
+            out = json.dumps({'allowed': True}).encode()
+            self.send_response(200); self.send_header('Content-Type','application/json')
+            self.send_header('Content-Length',str(len(out))); self.end_headers(); self.wfile.write(out)
+            return
         name = body["response_format"]["json_schema"]["name"]
         has_image = any(p.get("type") == "image_url" for p in body["messages"][1]["content"])
         UP["calls"].append({"name": name, "model": body["model"], "image": has_image, "temperature": body.get("temperature"),
@@ -78,7 +83,9 @@ def free_port():
 def start(kind, env):
     """kind: 'local' runs server.py; 'vercel' serves api/analyze.py's handler class; 'vercel-goal' serves api/goal.py's."""
     port = free_port()
-    full = {**os.environ, "QUIET": "1", "PORT": str(port), "SERVICE_TOKEN": "s3cret", **env}
+    full = {**os.environ, "QUIET": "1", "PORT": str(port), "SERVICE_TOKEN": "s3cret",
+            "SUPABASE_URL": FAKE_BASE, "SUPABASE_ANON_KEY": "test-anon",
+            "SUPABASE_SERVICE_ROLE_KEY": "test-service-only", **env}
     for k in ("MODEL_API_KEY", "MOCK"):
         if k not in env:
             full.pop(k, None)
