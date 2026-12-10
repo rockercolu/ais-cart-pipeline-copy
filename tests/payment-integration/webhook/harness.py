@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import os
+import random
 import sys
 import threading
 import time
@@ -41,9 +42,9 @@ from stand_in import StandIn  # noqa: E402
 #    will pass or fail against it. Money checks are always enforced: a mismatch must never add credits.
 EXPECT_MISMATCH_STATUS = None
 #
-# 2. Refund and dispute events. Today they are acknowledged and ignored (200 'ignored') and the credits
-#    stay. Set True once refunds are handled; the cases must then show the credits removed.
-EXPECT_REFUND_REVERSES_CREDITS = False
+# 2. Refund and dispute events. Handled since migration 004 (unused-credit policy): the cases must show the
+#    credits removed, never below zero.
+EXPECT_REFUND_REVERSES_CREDITS = True
 # ----------------------------------------------------------------------------------------------------
 
 APP_DIR = Path(os.environ.get('APP_DIR') or HERE.parent.parent.parent).resolve()
@@ -100,12 +101,13 @@ def dbq(sql, args=()):
         return c.execute(sql, args).fetchall()
 
 
-# ---------- Stripe stand-in: only the session lookup and session creation ----------
+# ---------- Stripe stand-in: session creation, and lookups of sessions, charges and disputes ----------
 class FakeStripe:
     """Replaces pilot.stripe. A POST (session creation) is used only to mint order rows through the real
-    pilot.checkout(); a GET returns whatever session the test has configured."""
+    pilot.checkout(); a GET returns whatever session, charge or dispute the test has configured, or the
+    sessions for one payment intent."""
     def __init__(self):
-        self.sessions, self.gets, self.posts = {}, [], 0
+        self.sessions, self.gets, self.posts, self.objects = {}, [], 0, {}
 
     def __call__(self, path, body=None, idempotency=None):
         if body is not None:
@@ -120,6 +122,17 @@ class FakeStripe:
                 'currency': body['line_items[0][price_data][currency]'],
                 'client_reference_id': body['client_reference_id']}
             return copy.deepcopy(self.sessions[sid])
+        route, _, query = path.partition('?')
+        if route == '/checkout/sessions':
+            pi = urllib.parse.parse_qs(query).get('payment_intent', [''])[0]
+            self.gets.append('sessions for ' + pi)
+            return {'data': [copy.deepcopy(v) for v in self.sessions.values() if v.get('payment_intent') == pi]}
+        if route.startswith(('/charges/', '/disputes/')):
+            oid = urllib.parse.unquote(route.rsplit('/', 1)[-1])
+            self.gets.append(oid)
+            if oid not in self.objects:
+                raise pilot.PilotError(503, 'provider_unavailable', 'stub: no such object')
+            return copy.deepcopy(self.objects[oid])
         sid = urllib.parse.unquote(path.rsplit('/', 1)[-1])
         self.gets.append(sid)
         if sid not in self.sessions:
@@ -427,15 +440,132 @@ def run_cases():
     check_mismatch('12', 'paid session that has no order row', deliver(fx, raw, header(raw)))
 
     # Refund and dispute for the payment of case 1 (user A holds 13 credits, the order is fulfilled).
+    # The handler fetches the charge or dispute from (fake) Stripe and finds the session by payment intent.
     baseline = snap(fx1)['credits_a']
+    C.fs.sessions[fx1['sa']]['payment_intent'] = 'pi_test_only_1'
     charge = {'id': 'ch_test_only_1', 'object': 'charge', 'amount': 500, 'amount_refunded': 500, 'refunded': True,
-              'currency': 'usd', 'payment_intent': 'pi_test_only_1', 'metadata': {}}
+              'currency': 'usd', 'payment_intent': 'pi_test_only_1', 'metadata': {}, 'livemode': False}
+    C.fs.objects[charge['id']] = charge
     raw = event('charge.refunded', None, obj=charge)
     check_refund('13a', 'charge.refunded for the paid order of case 1', deliver(fx1, raw, header(raw)), baseline)
     dispute = {'id': 'dp_test_only_1', 'object': 'dispute', 'amount': 500, 'currency': 'usd', 'charge': 'ch_test_only_1',
-               'payment_intent': 'pi_test_only_1', 'reason': 'fraudulent', 'status': 'needs_response'}
+               'payment_intent': 'pi_test_only_1', 'reason': 'fraudulent', 'status': 'needs_response', 'livemode': False}
+    C.fs.objects[dispute['id']] = dispute
     raw = event('charge.dispute.created', None, obj=dispute)
     check_refund('13b', 'charge.dispute.created for the same payment', deliver(fx1, raw, header(raw)), baseline)
+    after_13 = snap(fx1)['credits_a']
+    report('PASS' if after_13 == baseline - 10 else 'FAIL', '13ab',
+           'refund then dispute of one 10-credit pack removes it once: credits A %s -> %s' % (baseline, after_13),
+           '' if after_13 == baseline - 10 else 'expected %s' % (baseline - 10))
+
+    # 13c/13d: duplicate refund events, and a refund racing a dispute, on fresh fulfilled orders.
+    for case, kinds in (('13c', ['charge.refunded'] * 10), ('13d', ['charge.refunded', 'charge.dispute.created'] * 5)):
+        fx = fixture()
+        raw = event('checkout.session.completed', fx['sa'])
+        deliver(fx, raw, header(raw))
+        pi = 'pi_test_race_' + fx['sa'][-8:]
+        C.fs.sessions[fx['sa']]['payment_intent'] = pi
+        ch = {'id': 'ch_' + pi, 'object': 'charge', 'amount': 500, 'amount_refunded': 500, 'currency': 'usd', 'payment_intent': pi, 'livemode': False}
+        dp = {'id': 'dp_' + pi, 'object': 'dispute', 'amount': 500, 'currency': 'usd', 'charge': ch['id'], 'payment_intent': pi, 'livemode': False}
+        C.fs.objects[ch['id']], C.fs.objects[dp['id']] = ch, dp
+        raws = [event(k, None, obj=ch if k == 'charge.refunded' else dp) for k in kinds]
+        before = snap(fx)
+        barrier, out = threading.Barrier(len(raws)), [None] * len(raws)
+
+        def worker(i):
+            barrier.wait()
+            try:
+                code, _, rb = pilot.handle('POST', 'webhook', {'Stripe-Signature': header(raws[i])}, raws[i])
+                out[i] = (code, rb.decode(), None)
+            except BaseException as e:
+                out[i] = (None, None, '%s: %s' % (type(e).__name__, e))
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(len(raws))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        after = snap(fx)
+        removed = before['credits_a'] - after['credits_a']
+        reversed_n = sum(1 for c, b, e in out if b and '"status": "reversed"' in b)
+        probs = ['python exception ' + e for c, b, e in out if e]
+        probs += ['HTTP %s' % c for c, b, e in out if c != 200]
+        if removed != 10:
+            probs.append('removed %d credits (expected 10)' % removed)
+        if reversed_n != 1:
+            probs.append('%d events reversed the order (expected 1)' % reversed_n)
+        if after['credits_b'] != before['credits_b']:
+            probs.append('credits B changed')
+        label = '10 identical refund events at once' if case == '13c' else '5 refunds and 5 disputes of one payment at once'
+        report('FAIL' if probs else 'PASS', case, '%s: credits A %s -> %s, %d reversal' % (label, before['credits_a'], after['credits_a'], reversed_n),
+               '; '.join(probs))
+
+    # 13e/13f: a check is running when its pack is fully refunded (Zero's edge case). Five refund events and the
+    # check failing (13e) or finishing (13f), in fresh rounds: refunds first, check first, then three races with the
+    # check delayed at random (the direct database call is otherwise always faster than the webhook path). A starts
+    # at 0, so in any order the pack must end fully taken back: balance 0, nothing held, and in 13f exactly the one
+    # used credit written off.
+    for case, outcome in (('13e', 'fails'), ('13f', 'finishes')):
+        probs, finals = [], []
+        for mode in ('refunds first', 'check first', 'race', 'race', 'race'):
+            fx = fixture(credits_a=0)
+            raw = event('checkout.session.completed', fx['sa'])
+            deliver(fx, raw, header(raw))
+            pi = 'pi_test_held_' + fx['sa'][-8:]
+            C.fs.sessions[fx['sa']]['payment_intent'] = pi
+            ch = {'id': 'ch_' + pi, 'object': 'charge', 'amount': 500, 'amount_refunded': 500, 'currency': 'usd', 'payment_intent': pi, 'livemode': False}
+            C.fs.objects[ch['id']] = ch
+            req = str(uuid.uuid4())
+            with psycopg.connect(PG_DSN, autocommit=True) as c:
+                c.execute('select pilot_reserve_check(%s,%s,%s)', (fx['A'], req, 'f' * 64))
+            raws = [event('charge.refunded', None, obj=ch) for _ in range(5)]
+            errs = []
+            barrier = threading.Barrier(len(raws) + 1) if mode == 'race' else None
+
+            def refund(i):
+                if barrier:
+                    barrier.wait()
+                try:
+                    code, _, _ = pilot.handle('POST', 'webhook', {'Stripe-Signature': header(raws[i])}, raws[i])
+                    if code != 200:
+                        errs.append('HTTP %s' % code)
+                except BaseException as e:
+                    errs.append('%s: %s' % (type(e).__name__, e))
+
+            def settle():
+                if barrier:
+                    barrier.wait()
+                    time.sleep(random.uniform(0, 0.08))
+                try:
+                    with psycopg.connect(PG_DSN, autocommit=True) as c:
+                        if outcome == 'fails':
+                            c.execute('select pilot_release_check(%s,%s)', (fx['A'], req))
+                        else:
+                            c.execute("select pilot_complete_check(%s,%s,'q','{}'::jsonb)", (fx['A'], req))
+                except BaseException as e:
+                    errs.append('%s: %s' % (type(e).__name__, e))
+            refunds = [threading.Thread(target=refund, args=(i,)) for i in range(len(raws))]
+            checker = threading.Thread(target=settle)
+            order = {'refunds first': [refunds, [checker]], 'check first': [[checker], refunds], 'race': [refunds + [checker]]}[mode]
+            for group in order:
+                for t in group:
+                    t.start()
+                for t in group:
+                    t.join()
+            credits_a = snap(fx)['credits_a']
+            held, wo = dbq('select held, written_off from pilot_orders where session_id=%s', (fx['sa'],))[0]
+            adds = dbq('select coalesce(sum(delta),0) from pilot_credit_events where user_id=%s', (fx['A'],))[0][0]
+            finals.append('%s: %s' % (mode, credits_a))
+            probs += errs
+            if credits_a != 0:
+                probs.append('balance %s after a full refund (expected 0)' % credits_a)
+            if held != 0:
+                probs.append('%s credits still held after the check settled' % held)
+            if wo != (1 if outcome == 'finishes' else 0):
+                probs.append('written off %s (expected %s)' % (wo, 1 if outcome == 'finishes' else 0))
+            if adds != credits_a:
+                probs.append('history adds up to %s, balance is %s' % (adds, credits_a))
+        report('FAIL' if probs else 'PASS', case,
+               'full refund racing a running check that %s, 5 rounds: final balances %s' % (outcome, finals), '; '.join(sorted(set(probs))))
 
     t = int(time.time())
     fx = fixture()

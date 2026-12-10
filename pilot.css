@@ -7,3 +7,4 @@
 .dropzone:focus-within{outline:3px solid #83aff5;outline-offset:2px}
 .dropzone input[type=file]{background:white}
 .dropzone .hint{margin-bottom:0}
+.ledger{list-style:none;padding:0;margin:8px 0 0}.ledger li{display:grid;grid-template-columns:1fr auto;gap:2px 12px;padding:10px 0;border-top:1px dashed var(--line)}.ledger .what{font-weight:600}.ledger .when,.ledger .after{font-size:14px;color:#4a5a70}.ledger .change{font-weight:750;text-align:right}.ledger .change.down{color:#9a3b00}

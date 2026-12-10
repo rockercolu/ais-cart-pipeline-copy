@@ -458,5 +458,29 @@ const signedInAs = id => reply(200, {user: {id, email: 'tester@example.test'}, c
   assert.equal(page.posted.length, postedBefore, 'no paid check starts while no account is verified on screen');
   assert.match(page.element('result').textContent, /still being checked/);
   console.log('PASS saved checks never appear under another account, even when the new history cannot be verified (19)');
+
+  // 20. A save refused because a different account signed in elsewhere clears this account's details at once,
+  //     then shows the account signed in now. A sign-out elsewhere clears them and shows the signed-out state.
+  page = await withChecksVisible();
+  page.inventory = options => (options && options.method === 'PUT')
+    ? reply(409, {error: {code: 'account_changed', message: 'You are signed in as a different account in another tab.'}})
+    : reply(200, {tools: [], revision: 1, userId: page.who});
+  const sessionsBefore = page.sessionCalls;
+  page.element('pilotSyncTools').onclick(); await tick(); await tick();
+  assert.doesNotMatch(page.element('pilotHistory').innerHTML, /A own question/, "A's saved checks are cleared right after the refusal");
+  assert.equal(page.element('pilotEmail').textContent, '');
+  assert.match(page.element('pilotAccountStatus').textContent, /Nothing was changed/);
+  assert.equal(page.sessionCalls, sessionsBefore + 1, 'a refresh asks who is signed in now');
+  page.history = () => reply(200, {checks: [], userId: page.who});
+  page.session.resolve(bSession); await tick(); await tick(); await tick();
+  assert.equal(page.element('pilotEmail').textContent, 'b@example.test');
+  page = await withChecksVisible();
+  page.inventory = options => (options && options.method === 'PUT') ? reply(401, {error: {message: 'Sign in to continue.'}}) : reply(200, {tools: [], revision: 1, userId: page.who});
+  page.element('pilotSyncTools').onclick(); await tick(); await tick();
+  assert.doesNotMatch(page.element('pilotHistory').innerHTML, /A own question/);
+  page.session.resolve(reply(401, {error: {message: 'Sign in to continue.'}})); await tick(); await tick();
+  assert.equal(page.element('pilotGuest').hidden, false, 'shown as signed out');
+  assert.equal(page.element('pilotEmail').textContent, '');
+  console.log('PASS a refused save clears the stale account view and shows who is signed in now (20)');
   console.log('PASS account tool list held until the session confirms the owner: slow, failed, other-account, same-account, signed-out, unowned, storage-changed-mid-check, other-tab-after-settle, stale load, save-for-account, account-changed-while-saving, account-changed-while-loading and overlapping-refresh cases');
 })().catch(err => { console.error(err); process.exitCode = 1; });

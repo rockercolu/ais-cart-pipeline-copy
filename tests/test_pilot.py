@@ -14,6 +14,7 @@ ENV={'SUPABASE_URL':'https://supabase.example.test','SUPABASE_ANON_KEY':'anon-te
      'STRIPE_SECRET_KEY':'sk_test_fixture','STRIPE_WEBHOOK_SECRET':'whsec_fixture','MOCK':'1'}
 class Providers:
  def __init__(self):
+  self.charges={};self.disputes={};self.reversals=[]
   self.recovered=[];self.recover_fails=False;self.passwords={};self.password_rejected=False
   self.calls=[];self.users={OWNER:'owner@example.test',OTHER:'other@example.test'};self.balances={};self.inventory={};self.history={};self.orders={};self.usage={};self.sessions={};self.keys={};self.ad_user={};self.ad_daily=0
  def __call__(self,method,url,headers,body=None,form=False):
@@ -38,6 +39,12 @@ class Providers:
     assert auth=='service-test','Privileged functions require service credential'
     name=path.rsplit('/',1)[-1];u=body.get('p_user');rid=body.get('p_request')
     if name=='pilot_reclaim_stale':return 0
+    if name=='pilot_credit_history':
+     return [{'id':1,'kind':'purchase','delta':10,'balance_after':10,'written_off':0,'note':'Bought a pack of 10 checks','created_at':'2026-12-10T00:00:00Z','question':None,'for':u}]
+    if name=='pilot_reverse_order':
+     # The policy itself is tested against the real migration (test_pilot_sql.js and the payment kit).
+     self.reversals.append((body['p_session'],body['p_kind'],body['p_refunded']))
+     return {'status':'reversed','credits_removed':0,'written_off':0}
     if name=='pilot_count_ad_call':
      # Mirrors migrations/003: the per-user hourly count is checked before the shared daily count.
      self.ad_user[u]=self.ad_user.get(u,0)+1
@@ -99,7 +106,11 @@ class Providers:
     assert body['mode']=='payment';sid='cs_test_'+str(len(self.sessions)+1);self.keys[idem]=sid
     self.sessions[sid]={'id':sid,'url':'https://checkout.stripe.com/c/pay/'+sid,'livemode':False,'mode':'payment','payment_status':'unpaid',
       'amount_total':500,'currency':'usd','client_reference_id':body['client_reference_id']};return self.sessions[sid]
+   if path=='/v1/checkout/sessions':   # list sessions for one payment intent
+    return {'data':[v for v in self.sessions.values() if v.get('payment_intent')==q['payment_intent'][0]][:int(q['limit'][0])]}
    return self.sessions[path.rsplit('/',1)[-1]]
+  if url.startswith('https://api.stripe.com/v1/charges/'):return self.charges[path.rsplit('/',1)[-1]]
+  if url.startswith('https://api.stripe.com/v1/disputes/'):return self.disputes[path.rsplit('/',1)[-1]]
   raise AssertionError('Unexpected provider route: '+url)
 
 def cookie(token='token-owner'):return pilot.session_cookie({'access_token':token,'refresh_token':'refresh-owner'}).split(';')[0]
@@ -115,6 +126,12 @@ passed=0
 def check(name,condition):
  global passed
  assert condition,name;passed+=1;print('PASS',name)
+
+def signed(kind,obj,live=False,valid=True):
+ raw=json.dumps({'type':kind,'livemode':live,'data':{'object':obj}}).encode();stamp=int(time.time())
+ signature=hmac.new(ENV['STRIPE_WEBHOOK_SECRET'].encode(),str(stamp).encode()+b'.'+raw,hashlib.sha256).hexdigest()
+ code,_,body=pilot.handle('POST','webhook',{'Stripe-Signature':f't={stamp},v1={signature if valid else "bad"}'},raw)
+ return code,json.loads(body)
 
 def event(provider,sid,valid=True,age=0,live=False):
  raw=json.dumps({'type':'checkout.session.completed','livemode':live,'data':{'object':{'id':sid}}}).encode();stamp=int(time.time())-age
@@ -157,6 +174,25 @@ with patch.dict(os.environ,ENV,clear=True):
   provider.sessions[sid]['amount_total']=500
   check('Verified paid sandbox event grants pack',event(provider,sid)[0]==200 and provider.balances[OWNER]==10)
   event(provider,sid);check('Duplicate event cannot grant twice',provider.balances[OWNER]==10)
+  # Refunds and disputes (migration 004): the webhook trusts only Stripe's own charge or dispute.
+  provider.sessions[sid]['payment_intent']='pi_test_1'
+  provider.charges['ch_1']={'id':'ch_1','livemode':False,'payment_intent':'pi_test_1','amount':500,'amount_refunded':200,'currency':'usd'}
+  status,data=signed('charge.refunded',{'id':'ch_1','amount_refunded':500})
+  check('A refund reverses the pilot order by what Stripe says was refunded, not the event body',
+        status==200 and data['kind']=='refund' and provider.reversals[-1]==(sid,'refund',200))
+  provider.disputes['dp_1']={'id':'dp_1','livemode':False,'payment_intent':'pi_test_1','charge':'ch_1','amount':500}
+  status,data=signed('charge.dispute.created',{'id':'dp_1'})
+  check('A dispute reverses the whole pilot order',status==200 and provider.reversals[-1]==(sid,'dispute',None))
+  done=len(provider.reversals)
+  provider.charges['ch_other']={'id':'ch_other','livemode':False,'payment_intent':'pi_not_ours','amount':900,'amount_refunded':900,'currency':'usd'}
+  status,data=signed('charge.refunded',{'id':'ch_other'})
+  check('A refund of a payment that is not a pilot checkout is acknowledged and ignored',status==200 and data.get('ignored') and len(provider.reversals)==done)
+  provider.charges['ch_live']={'id':'ch_live','livemode':True,'payment_intent':'pi_test_1','amount':500,'amount_refunded':500}
+  check('A live-mode charge is refused',signed('charge.refunded',{'id':'ch_live'})[0]==400 and len(provider.reversals)==done)
+  provider.charges['ch_odd']={'id':'ch_odd','livemode':False,'payment_intent':'pi_test_1','amount':999,'amount_refunded':999}
+  check('A refund whose amount does not match the payment is refused',signed('charge.refunded',{'id':'ch_odd'})[0]==400 and len(provider.reversals)==done)
+  check('A forged refund event is refused',signed('charge.refunded',{'id':'ch_1'},valid=False)[0]==400 and len(provider.reversals)==done)
+  check('A refund event with a malformed id is refused before any lookup',signed('charge.refunded',{'id':'cs_test_1'})[0]==400 and len(provider.reversals)==done)
   with patch.dict(os.environ,{'STRIPE_SECRET_KEY':'sk_live_forbidden'}):check('Live Stripe key refused',call('checkout','POST',{'requestId':str(uuid.uuid4())})[0]==503)
   import base64
   image=base64.b64encode((Path(__file__).resolve().parent.parent/'eval/samples/checkout_03_cart.png').read_bytes()).decode()
@@ -201,6 +237,10 @@ with patch.dict(os.environ,ENV,clear=True):
   with patch.dict(os.environ,{'PILOT_AD_LIMIT_PER_HOUR':'not-a-number','PILOT_AD_LIMIT_PER_DAY':'0'}):
    check('Invalid ad limits fall back to safe defaults',pilot.limit_from_env('PILOT_AD_LIMIT_PER_HOUR',60)==60 and pilot.limit_from_env('PILOT_AD_LIMIT_PER_DAY',500)==500)
   check('Ad checks require sign-in',call('ad','POST',ad_body,who=False)[0]==401)
+  status,_,data=call('credits')
+  check('Credit history is read for the signed-in account only, and says whose it is',
+        status==200 and data['userId']==OWNER and data['events'][0]['for']==OWNER and data['events'][0]['kind']=='purchase')
+  check('Credit history requires sign-in',call('credits',who=False)[0]==401)
   # Sign-in address and password reset.
   check('Status names the one address that accepts account actions',call('status',who=False)[2]['pilotOrigin']==ENV['PILOT_ORIGIN'])
   status,_,data=call('reset','POST',{'email':'owner@example.test'},who=False)

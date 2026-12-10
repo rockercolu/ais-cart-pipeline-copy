@@ -39,4 +39,10 @@ create_db() {
   createdb "$1" || return 1
   PGDATABASE=$1 P -f "$PKG_DIR/lib/bootstrap.sql" || return 1
   PGDATABASE=$1 P -f "$MIGRATION" || return 1
+  # Later migrations (credit history and refunds) run on top, in order, as they would in Supabase.
+  local m
+  for m in "$APP_DIR"/migrations/00[2-9]_*.sql; do
+    [ -f "$m" ] && { PGDATABASE=$1 P -f "$m" || return 1; }
+  done
+  return 0
 }

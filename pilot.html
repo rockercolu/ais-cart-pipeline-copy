@@ -18,6 +18,7 @@
 <p class="hint">Use at least 12 characters.</p><div class="buttons"><button id="saveNewPassword" type="submit" disabled>Save new password</button></div></form></section>
 <section class="card" id="accountCard" hidden><div class="row"><h2>Your account</h2><button id="logout" class="secondary">Sign out</button></div><p id="who"></p>
 <div class="balance"><strong id="credits">0</strong><span>sandbox checks available</span></div>
+<details id="creditHistoryBox"><summary>How your balance got here</summary><p class="hint">Every credit added, used, returned or refunded, newest first.</p><ol id="creditHistory" class="ledger"></ol></details>
 <label>Your tool inventory<textarea id="tools" rows="5" placeholder="Canva&#10;ElevenLabs&#10;Squarespace"></textarea></label>
 <p class="hint">One name per line. Saved to your account when you press Save.</p>
 <div class="buttons"><button id="saveTools">Save tools</button><button id="importTools" class="secondary">Import this browser’s tools</button></div></section>

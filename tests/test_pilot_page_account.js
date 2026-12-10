@@ -29,10 +29,15 @@ function openPage() {
     location: {search: '', assign() {}}, URLSearchParams, Intl, console, setTimeout, clearTimeout,
     crypto: {randomUUID: () => 'req-' + Math.random()}, confirm: () => true,
     FileReader: function () { this.readAsDataURL = () => { this.result = 'data:image/png;base64,AAAA'; this.onload(); }; },
-    fetch: (url, options) => new Promise(resolve => page.requests.push({
-      action: new URL(url, 'http://x').searchParams.get('action'), method: (options && options.method) || 'GET',
-      body: options && options.body ? JSON.parse(options.body) : null, resolve,
-    })),
+    fetch: (url, options) => {
+      const action = new URL(url, 'http://x').searchParams.get('action');
+      // Credit history is optional detail; unless a test holds it, it answers "unavailable" at once.
+      if (action === 'credits' && !page.holdCredits) return Promise.resolve({ok: false, status: 503, json: async () => ({error: {code: 'pilot_unavailable', message: 'x'}})});
+      return new Promise(resolve => page.requests.push({
+        action, method: (options && options.method) || 'GET',
+        body: options && options.body ? JSON.parse(options.body) : null, resolve,
+      }));
+    },
   });
   vm.runInContext(script, ctx);
   page.run = code => vm.runInContext(code, ctx);
@@ -190,6 +195,67 @@ async function signedIn(uid, tools) {
   assert.equal(page.element('tools').value, '');
   assert.equal(page.element('historyCard').hidden, true);
   console.log('PASS saved checks never appear under another account on pilot.html, even when the new history cannot be verified (8)');
+
+  // 9. Credit history: every change is listed in plain words, newest first, and only for the account shown.
+  page = openPage(); page.holdCredits = true;
+  (await page.next('status')).resolve(reply(200, {accountsConfigured: true, checkoutConfigured: true, testOnly: true,
+    offer: {name: 'Pack', credits: 10, amount: 500, currency: 'usd'}}));
+  (await page.next('session')).resolve(session(A));
+  (await page.next('inventory')).resolve(reply(200, {tools: [], revision: 1, userId: A}));
+  (await page.next('history')).resolve(reply(200, {checks: [], userId: A}));
+  (await page.next('credits')).resolve(reply(200, {userId: A, events: [
+    {kind: 'refund', delta: -8, balance_after: 0, written_off: 12, note: 'Refund for a pack of 20 checks; 12 already used, written off', created_at: '2026-12-10T10:00:00Z'},
+    {kind: 'check_used', delta: -1, balance_after: 8, question: 'Is <b>this</b> worth it?', created_at: '2026-12-10T09:00:00Z'},
+    {kind: 'check_returned', delta: 1, balance_after: 9, note: 'The check did not finish, so its credit was returned', created_at: '2026-12-10T08:30:00Z'},
+    {kind: 'purchase', delta: 10, balance_after: 10, note: 'Bought a pack of 10 checks', created_at: '2026-12-10T08:00:00Z'}]}));
+  await tick();
+  const ledger = page.element('creditHistory').innerHTML;
+  assert.match(ledger, /Refund for a pack of 20 checks; 12 already used, written off/);
+  assert.doesNotMatch(ledger, /Refund: Refund/, 'no repeated labels');
+  assert.match(ledger, /Used a check: “Is &lt;b&gt;this&lt;\/b&gt; worth it\?”/, 'questions are escaped');
+  assert.match(ledger, /Bought a pack of 10 checks/);
+  assert.match(ledger, /−8/); assert.match(ledger, /\+10/); assert.match(ledger, /0 left/);
+  assert.ok(ledger.indexOf('Refund for') < ledger.indexOf('Bought a pack'), 'newest first');
+  page.element('refresh').onclick();
+  (await page.next('session')).resolve(session(A));
+  (await page.next('inventory')).resolve(reply(200, {tools: [], revision: 1, userId: A}));
+  (await page.next('history')).resolve(reply(200, {checks: [], userId: A}));
+  (await page.next('credits')).resolve(reply(200, {userId: B, events: [{kind: 'purchase', delta: 10, balance_after: 10, note: 'B private purchase', created_at: '2026-12-10T08:00:00Z'}]}));
+  await tick();
+  assert.doesNotMatch(page.element('creditHistory').innerHTML, /B private purchase/, "another account's credit history is never shown");
+  assert.match(page.element('creditHistory').innerHTML, /isn’t available/);
+
+  // 10. A save refused because a different account signed in elsewhere clears this account's view at once,
+  //     says nothing was changed, and loads the account that is signed in now.
+  page = await signedIn(B, ['Descript']);
+  page.run("history = [{id: 'b1', question: 'B private question', result: {}}]; renderHistory()");
+  page.element('saveTools').onclick();
+  (await page.next('inventory')).resolve(reply(409, {error: {code: 'account_changed', message: 'You are signed in as a different account in another tab. Refresh this page before continuing.'}}));
+  await tick(6);
+  assert.equal(page.run('account'), null, 'the old account is no longer treated as signed in');
+  assert.equal(page.element('tools').value, '');
+  assert.doesNotMatch(page.element('history').innerHTML, /B private question/);
+  assert.equal(page.element('accountCard').hidden, true);
+  assert.match(page.element('message').textContent, /Nothing was changed\. This page was showing b@example\.test/);
+  (await page.next('session')).resolve(session(A));
+  (await page.next('inventory')).resolve(reply(200, {tools: ['Canva'], revision: 3, userId: A}));
+  (await page.next('history')).resolve(reply(200, {checks: [], userId: A}));
+  await tick();
+  assert.equal(page.run('account && account.user.id'), A, 'then the account signed in now is loaded, all together');
+  assert.equal(page.element('tools').value, 'Canva');
+
+  // 11. A save refused because this account signed out elsewhere clears the view and asks to sign in again.
+  page = await signedIn(A, ['Canva']);
+  page.element('saveTools').onclick();
+  (await page.next('inventory')).resolve(reply(401, {error: {code: 'session_expired', message: 'Sign in to use your account.'}}));
+  await tick(6);
+  assert.equal(page.run('account'), null);
+  assert.equal(page.element('tools').value, '');
+  assert.equal(page.element('signinCard').hidden, false);
+  assert.equal(page.element('accountCard').hidden, true);
+  assert.match(page.element('message').textContent, /signed out in another tab/);
+  assert.equal(page.requests.filter(r => r.action === 'session').length, 0, 'no account is loaded after a sign-out');
+  console.log('PASS pilot.html shows credit history for the account shown, and clears a stale account view after a refusal (9-11)');
 
   console.log('PASS pilot.html applies answers only for the account that asked: pending save, overlapping refresh, mid-refresh account change and history for another account');
 })().catch(err => { console.error(err); process.exitCode = 1; });

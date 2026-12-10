@@ -5,6 +5,7 @@ PostgreSQL, as the service_role database role (what a service key maps to in Sup
 Routes (everything else answers 404):
   POST /rest/v1/rpc/pilot_fulfill_order   -> select <schema>.pilot_fulfill_order(...)
   POST /rest/v1/rpc/pilot_reclaim_stale   -> select <schema>.pilot_reclaim_stale(...)
+  POST /rest/v1/rpc/pilot_reverse_order   -> select <schema>.pilot_reverse_order(...)
   POST /rest/v1/pilot_orders?on_conflict=session_id  -> insert ... on conflict (session_id) do nothing
 
 Database errors are mapped to HTTP statuses by an EMULATION of PostgREST's documented rules, not by a
@@ -20,6 +21,7 @@ import psycopg
 RPC = {  # function -> ordered (parameter, SQL cast)
     'pilot_fulfill_order': [('p_session', 'text'), ('p_user', 'uuid'), ('p_amount', 'integer'), ('p_currency', 'text')],
     'pilot_reclaim_stale': [('p_user', 'uuid')],
+    'pilot_reverse_order': [('p_session', 'text'), ('p_kind', 'text'), ('p_refunded', 'integer')],
 }
 ORDER_COLS = ('session_id', 'user_id', 'request_id', 'amount', 'currency', 'credits')
 
