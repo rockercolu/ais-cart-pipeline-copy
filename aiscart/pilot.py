@@ -242,13 +242,15 @@ def handle(method,action,headers,raw):
         if action=='ad':
             from .web import _decode_image
             from .ad import extract_ad
-            from .meta import client_from_env
-            check_ad_limit(uid)
+            from .meta import client_from_env,MetaError
+            # Check the upload and setup first, so a bad image or missing setup never uses up an ad check.
             try:image,mime=_decode_image(body.get('image'))
             except ValueError as e:raise PilotError(400,'invalid_image',str(e))
             client=client_from_env()
             if client is None:raise PilotError(503,'model_not_configured','Advertisement extraction is not configured.')
-            return response(200,extract_ad(image,mime,client))
+            check_ad_limit(uid)
+            try:return response(200,extract_ad(image,mime,client))
+            except MetaError:raise PilotError(502,'ad_read_failed','The ad couldn’t be read right now. Please try again in a moment.')
         if action=='analyze':return response(200,run_check(uid,body))
     except PilotError as e:return response(e.status,{'error':{'code':e.code,'message':e.message}})
     except Exception:
