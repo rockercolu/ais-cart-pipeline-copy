@@ -6,7 +6,7 @@ PR #11 reviewed at f948ad9484e4710a314eca12d55807ec222d4d02 and merged as a97d80
 
 - Original independent reproduction: buy 10, reserve one check, fully refund, release failed check. Prior implementation left 1 spendable credit. Updated implementation removes 9, holds the reserved credit, and release leaves 0.
 - Local suites passed: 67 server contract checks, 56 database/RLS/ledger checks, pilot account-page, owned-tools, and password-reset suites.
-- Both PR-head GitHub workflows passed at the reviewed SHA. Post-merge pilot regression workflow also passed; payment integration workflow was still running when this note was written. Check Actions for its final result rather than inferring a pass.
+- Both PR-head GitHub workflows passed at the reviewed SHA. Both post-merge workflows passed on a97d805: pilot regression run 48538929753 and payment integration run 48538929729.
 - Updated migration 004 applied in Supabase. The interim reviewed version was applied first; a subsequent guarded merge detected a newer PR head. The newer migration was then reviewed, tested and applied as the follow-up migration before merging. Rerun preserved the four opening entries; all balances reconcile to event deltas, with zero mismatches.
 - Signed-in clients cannot execute reversal or held-credit settlement functions.
 - Existing enabled Stripe test webhook now subscribes to checkout.session.completed, checkout.session.async_payment_succeeded, charge.refunded, and charge.dispute.created. Readback confirmed all four subscriptions. URL and API version preserved; disabled duplicate endpoint left unchanged.
