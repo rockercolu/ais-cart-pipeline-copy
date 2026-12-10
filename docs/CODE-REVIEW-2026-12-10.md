@@ -34,3 +34,11 @@ Tests: `tests/test_hardening.py` (new, in CI) and four new checks in `tests/test
 3. **A slow model can outrun the function.** Each model call may wait 150 seconds and a check can make three, past Vercel's 300-second limit. The check would be cut off; on the pilot its credit comes back after 15 minutes. A shorter per-call timeout (for example 80 seconds) would keep a check inside the limit.
 4. **Signing in reveals who is invited.** An uninvited email gets "limited to invited accounts". Low risk for a private pilot; the reset form already gives the same answer for any email.
 5. **Refunds that fail at the bank, and won disputes,** don't restore credits automatically (documented in `FIRST-USER-PILOT.md`).
+
+## Follow-up implementation
+
+The founder authorized items 1 and 3 after PR #12 deployed. Public `/api/analyze`, `/api/goal` and `/api/ad` now refuse a missing or blank server `SERVICE_TOKEN` with 503 before initializing a model client, including in mock mode. With a configured server token, missing or incorrect caller credentials still return 401. The account pilot retains its session authentication; these changes do not require a service token in the pilot page.
+
+Live model calls now default to an 80-second socket timeout and reject constructor overrides above 80 seconds. Three sequential calls leave nominal headroom inside the 300-second function limit. This is not a strict total wall-clock deadline: a slow stream can keep a socket active. Timeout failures follow the existing handled-error path; a provider-contract test verifies that a model network timeout releases the pilot reservation. No live model call or payment was used to validate this change.
+
+Regression coverage checks all three routes with absent and whitespace-only server tokens, missing/wrong caller credentials, valid authorization headers, model timeout handling and credit release. The HTTP service suite now runs in pilot CI. Items 2, 4 and 5 remain open.
