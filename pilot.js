@@ -44,13 +44,26 @@ function accountLost(error){
  }else message('Nothing was changed. You were signed out in another tab, so this page no longer shows '+was+'. Sign in again to continue.');
 }
 const CREDIT_LABEL={opening_balance:'Starting balance',purchase:'Bought checks',check_used:'Used a check',check_returned:'Credit returned',refund:'Refund',dispute:'Payment disputed',adjustment:'Adjusted by CiteShare'};
+function restorationText(event){
+ // Keep the detailed audit note in the ledger; translate this system-generated format for customers.
+ if(event.kind!=='adjustment')return null;
+ const match=/^Payment reversal resolved: (\d+) unused credits restored; (\d+) spent credits remain used; (\d+) running checks released from the reversal$/.exec(event.note||'');
+ if(!match)return null;
+ const returned=Number(match[1]),used=Number(match[2]),running=Number(match[3]);
+ let text=returned===0?'Your payment issue was resolved. No unused credits needed to be returned.':
+  'Your payment issue was resolved, so '+returned+' unused '+(returned===1?'credit was':'credits were')+' returned.';
+ if(used)text+=' '+used+' '+(used===1?'completed check remains':'completed checks remain')+' used.';
+ if(running)text+=' '+running+' '+(running===1?'check is':'checks are')+' still running. If '+(running===1?'it does':'they do')+' not finish, '+(running===1?'its credit will':'their credits will')+' be returned.';
+ return text;
+}
 function renderCredits(){
  const list=$('creditHistory');
  if(!creditEvents){list.innerHTML='<li><span class="what">Credit history isn’t available right now.</span></li>';return;}
  list.innerHTML=creditEvents.map(e=>{
   // The recorded note already says what happened; only hand adjustments need the label in front of it.
   const label=esc(CREDIT_LABEL[e.kind]||e.kind);
-  const what=e.kind==='check_used'?(e.question?'Used a check: “'+esc(e.question)+'”':label):!e.note?label:e.kind==='adjustment'?label+': '+esc(e.note):esc(e.note);
+  const restored=restorationText(e);
+  const what=restored?esc(restored):e.kind==='check_used'?(e.question?'Used a check: “'+esc(e.question)+'”':label):!e.note?label:e.kind==='adjustment'?label+': '+esc(e.note):esc(e.note);
   const change=e.delta>0?'+'+e.delta:e.delta<0?'−'+Math.abs(e.delta):'0';
   return '<li><span class="what">'+what+'</span><span class="change'+(e.delta<0?' down':'')+'">'+change+'</span>'+
    '<span class="when">'+esc(new Date(e.created_at).toLocaleString())+'</span><span class="after">'+esc(e.balance_after)+' left</span></li>';
