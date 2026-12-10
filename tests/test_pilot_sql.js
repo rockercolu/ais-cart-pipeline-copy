@@ -91,6 +91,8 @@ const OWNER='11111111-1111-4111-8111-111111111111', OTHER='22222222-2222-4222-82
  rev=(await row("select pilot_reverse_order('cs_test_early','refund',500) as value")).value;
  const late=(await row("select pilot_fulfill_order('cs_test_early',$1,500,'usd') as value",[OTHER])).value;
  ok('A refund before fulfillment means the late fulfillment adds nothing',rev.status==='reversed_before_fulfillment'&&late.credits_added===0&&await credits(OTHER)===0);
+ ev=await events(OTHER);
+ ok('...and the purchase still shows in the history',ev.at(-1).kind==='purchase'&&ev.at(-1).delta===0&&/refunded before the credits were added/.test(ev.at(-1).note));
  ok('A refund for an order the pilot never made is reported, not applied',(await row("select pilot_reverse_order('cs_test_unknown','refund',500) as value")).value.status==='unknown_order');
  await assert.rejects(()=>q("select pilot_reverse_order('cs_test_full','refund',501)"));
  ok('A refund larger than the payment is refused',true);

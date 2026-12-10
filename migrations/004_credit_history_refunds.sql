@@ -40,7 +40,9 @@ alter table public.pilot_orders add column if not exists written_off integer not
 alter table public.pilot_orders add column if not exists held integer not null default 0 check (held >= 0);
 alter table public.pilot_usage add column if not exists held_by text references public.pilot_orders(session_id);
 
--- Balances that existed before this migration get one opening line, so their history adds up.
+-- Balances that existed before this migration get one opening line, so their history adds up. The lock holds
+-- every balance still until the trigger below is in place, so no change can land between the two unrecorded.
+lock table public.pilot_accounts in share row exclusive mode;
 insert into public.pilot_credit_events(user_id, kind, delta, balance_after, note)
 select a.user_id, 'opening_balance', a.credits, a.credits, 'Balance when credit history started'
 from public.pilot_accounts a
@@ -141,17 +143,15 @@ end $$;
 
 create or replace function public.pilot_reclaim_stale(p_user uuid) returns integer
 language plpgsql security definer set search_path=public as $$
-declare restored integer; reclaimed integer; h record;
+declare restored integer; reclaimed integer; holders text[]; h record;
 begin
  perform 1 from pilot_accounts where user_id=p_user for update;
- create temporary table if not exists pilot_reclaimed(held_by text) on commit drop;
- delete from pilot_reclaimed;
  with released as (
   update pilot_usage set status='released' where user_id=p_user and status='reserved' and created_at<now()-interval '15 minutes' returning held_by
- ) insert into pilot_reclaimed select held_by from released;
- select count(*), count(*) filter (where held_by is null) into reclaimed, restored from pilot_reclaimed;
- for h in select held_by, count(*) as n from pilot_reclaimed where held_by is not null group by held_by loop
-  perform pilot_settle_held(p_user, h.held_by, h.n::integer, false);
+ ) select count(*), count(*) filter (where held_by is null), array_agg(held_by) filter (where held_by is not null)
+   into reclaimed, restored, holders from released;
+ for h in select holder, count(*)::integer as n from unnest(coalesce(holders, '{}')) as holder group by holder loop
+  perform pilot_settle_held(p_user, h.holder, h.n, false);
  end loop;
  if restored>0 then
   perform pilot_credit_reason('check_returned', null,
@@ -174,9 +174,17 @@ begin
  if r.fulfilled then return jsonb_build_object('already_fulfilled',true); end if;
  added := r.credits - r.credits_reversed;
  update pilot_orders set fulfilled=true where session_id=p_session;
- perform pilot_credit_reason('purchase', p_session, 'Bought a pack of '||r.credits||' checks');
- update pilot_accounts set credits=credits+added where user_id=p_user;
- perform pilot_credit_reason(null, null, null);
+ if added>0 then
+  perform pilot_credit_reason('purchase', p_session, 'Bought a pack of '||r.credits||' checks'
+    || case when r.credits_reversed>0 then '; '||r.credits_reversed||' already refunded' else '' end);
+  update pilot_accounts set credits=credits+added where user_id=p_user;
+  perform pilot_credit_reason(null, null, null);
+ else
+  -- Refunded in full before the payment was processed: nothing to add, but the purchase still shows in the history.
+  insert into pilot_credit_events(user_id, kind, delta, balance_after, reference, note)
+  select p_user, 'purchase', 0, credits, p_session, 'Bought a pack of '||r.credits||' checks; refunded before the credits were added'
+  from pilot_accounts where user_id=p_user;
+ end if;
  return jsonb_build_object('already_fulfilled',false,'credits_added',added);
 end $$;
 

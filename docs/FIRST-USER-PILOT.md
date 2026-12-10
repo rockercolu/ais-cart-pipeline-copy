@@ -144,7 +144,9 @@ LuMATH findings 2 and 3. Migration `004_credit_history_refunds.sql` records ever
 
 **How the webhook decides.** It trusts only Stripe's own charge or dispute, finds the pilot checkout session for that payment, and passes the total refunded so far. Replays, duplicates, a refund racing a dispute, and a refund that arrives before the payment is fulfilled all take the pack back once. Refunds of payments that weren't pilot checkouts (the CiteShare sandbox is shared) are acknowledged and ignored.
 
-**Not handled yet.** A dispute that CiteShare later wins doesn't restore the credits automatically; add them back with `pilot_adjust_credits` if appropriate.
+**Not handled yet.** Two rare cases don't restore credits automatically: a dispute CiteShare later wins, and a refund that fails at the bank after the credits were removed (Stripe's `charge.refund.updated` with status `failed`). In both, add the credits back with `pilot_adjust_credits` and a reason.
+
+**Running the migration.** It briefly locks account balances while it records opening balances and turns on history, so no change lands unrecorded in between. Run it at a quiet moment; it takes well under a second on the pilot's data.
 
 **Stale pages.** When a save, check or checkout is refused because the session ended or changed in another tab, both pages now clear the old account's details straight away and say nothing was changed. After a sign-out elsewhere they show the signed-out state; after a different account signs in, they load that account, with its details and history together.
 
