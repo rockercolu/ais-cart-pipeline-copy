@@ -31,7 +31,7 @@ step() { # title command...   (a script that crashes, rather than reporting FAIL
   echo; echo "== $title"
   "$@" 2>&1 | tee -a "$out"
   local rc=${PIPESTATUS[0]}
-  [ "$rc" -le 1 ] || { echo "ERROR: step '$title' exited with code $rc"; crashed=1; }
+  [ "$rc" -eq 0 ] || { echo "ERROR: step '$title' exited with code $rc"; crashed=1; }
   return 0
 }
 
