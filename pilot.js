@@ -26,11 +26,13 @@ async function api(action,method='GET',body){
   const error=Object.assign(new Error(data.error?.message||'The request could not be completed.'),{status:response.status,code:data.error?.code,details:data.error||{}});
   // A refusal because the session ended or changed in another tab means this page's account view is no longer
   // valid. Clear it after the caller has shown its own message, so the old account isn't left on screen.
-  if(error.code==='account_changed'||(error.status===401&&!['session','login','signup','reset','new_password'].includes(action)))setTimeout(()=>accountLost(error),0);
+  if(error.code==='account_changed'||(SIGNED_OUT.includes(error.code)&&!['session','login','signup','reset','new_password'].includes(action)))setTimeout(()=>accountLost(error),0);
   throw error;
  }
  return data;
 }
+// Only these mean the session itself is gone. Other 401s (an account service refusing one request) are not.
+const SIGNED_OUT=['sign_in_required','session_expired','invalid_identity'];
 function accountLost(error){
  if(!account)return;
  const was=account.user?.email||'the previous account';

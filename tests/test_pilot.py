@@ -241,6 +241,9 @@ with patch.dict(os.environ,ENV,clear=True):
   check('Credit history is read for the signed-in account only, and says whose it is',
         status==200 and data['userId']==OWNER and data['events'][0]['for']==OWNER and data['events'][0]['kind']=='purchase')
   check('Credit history requires sign-in',call('credits',who=False)[0]==401)
+  status,_,data=call('inventory',who=False,extra={'Cookie':pilot.session_cookie({'access_token':'expired-token'}).split(';')[0]})
+  check('An expired session with no refresh token says the session ended, distinct from other refusals',
+        status==401 and data['error']['code']=='session_expired')
   # Sign-in address and password reset.
   check('Status names the one address that accepts account actions',call('status',who=False)[2]['pilotOrigin']==ENV['PILOT_ORIGIN'])
   status,_,data=call('reset','POST',{'email':'owner@example.test'},who=False)

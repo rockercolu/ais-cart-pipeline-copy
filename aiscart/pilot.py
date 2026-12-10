@@ -108,11 +108,17 @@ def identity(headers):
         token=session['access_token']
     except (ValueError,KeyError,TypeError):raise PilotError(401,'sign_in_required','Sign in to use your account.')
     updated=None
-    try:user=sb('/auth/v1/user',token=token)
+    try:
+        try:user=sb('/auth/v1/user',token=token)
+        except PilotError as e:
+            if e.status!=401 or not session.get('refresh_token'):raise
+            session=sb('/auth/v1/token?grant_type=refresh_token','POST',{'refresh_token':session['refresh_token']})
+            token=session['access_token'];user=sb('/auth/v1/user',token=token);updated=session_cookie(session)
     except PilotError as e:
-        if e.status!=401 or not session.get('refresh_token'):raise
-        session=sb('/auth/v1/token?grant_type=refresh_token','POST',{'refresh_token':session['refresh_token']})
-        token=session['access_token'];user=sb('/auth/v1/user',token=token);updated=session_cookie(session)
+        # The session itself is gone (signed out elsewhere, expired, revoked). Pages treat only sign-in codes as
+        # "this account view is no longer valid"; other 401s (a provider refusing one request) are not.
+        if e.status==401:raise PilotError(401,'session_expired','Your session ended. Sign in again to continue.')
+        raise
     try:uuid.UUID(user['id'])
     except (KeyError,ValueError):raise PilotError(401,'invalid_identity','The account identity could not be verified.')
     allowed_email(user.get('email'))

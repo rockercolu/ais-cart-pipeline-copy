@@ -475,7 +475,12 @@ const signedInAs = id => reply(200, {user: {id, email: 'tester@example.test'}, c
   page.session.resolve(bSession); await tick(); await tick(); await tick();
   assert.equal(page.element('pilotEmail').textContent, 'b@example.test');
   page = await withChecksVisible();
-  page.inventory = options => (options && options.method === 'PUT') ? reply(401, {error: {message: 'Sign in to continue.'}}) : reply(200, {tools: [], revision: 1, userId: page.who});
+  page.inventory = options => (options && options.method === 'PUT') ? reply(401, {error: {code: 'provider_rejected', message: 'The request could not be verified.'}}) : reply(200, {tools: [], revision: 1, userId: page.who});
+  const before20 = page.sessionCalls;
+  page.element('pilotSyncTools').onclick(); await tick(); await tick();
+  assert.match(page.element('pilotHistory').innerHTML, /A own question/, 'a provider refusing one request is not a sign-out');
+  assert.equal(page.sessionCalls, before20);
+  page.inventory = options => (options && options.method === 'PUT') ? reply(401, {error: {code: 'session_expired', message: 'Your session ended.'}}) : reply(200, {tools: [], revision: 1, userId: page.who});
   page.element('pilotSyncTools').onclick(); await tick(); await tick();
   assert.doesNotMatch(page.element('pilotHistory').innerHTML, /A own question/);
   page.session.resolve(reply(401, {error: {message: 'Sign in to continue.'}})); await tick(); await tick();
