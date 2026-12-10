@@ -122,6 +122,32 @@ Only `PILOT_ORIGIN` accepts account actions. `status` now returns that address a
 
 Tests: `tests/test_pilot_signin.js` (page) and the reset checks in `tests/test_pilot.py` (server).
 
+### Credit history and refunds (2026-12-10)
+
+LuMATH findings 2 and 3. Migration `004_credit_history_refunds.sql` records every change to a balance in `pilot_credit_events`, with the balance after it, and handles refunds and disputes under the agreed policy.
+
+**Policy.** A balance never goes below zero. A refund or dispute takes back the pack's credits up to what is left; anything already spent is recorded as written off. Refunds CiteShare issues cover unused credits by default. Example: a 20-credit pack, 12 used, refunded for the unused part (8/20 of the payment): 8 credits removed, balance 0, nothing written off. A later dispute of the same payment takes back the other 12 only as a write-off, since the balance is already 0.
+
+**What the account page shows.** "How your balance got here" lists every purchase, check used (with its question while the check is saved), credit returned, refund, dispute and hand adjustment, newest first, with the balance after each. Balances that existed before the migration start with one "Balance when credit history started" line.
+
+**Setup, in this order:**
+
+1. Run `migrations/004_credit_history_refunds.sql` in the Supabase SQL editor (after 001 and 003). It is safe to run again. Until it runs, the account page says credit history isn't available and refund events fail, so Stripe retries them; everything else keeps working.
+2. In the Stripe sandbox, add `charge.refunded` and `charge.dispute.created` to the pilot webhook endpoint's events. Without this, refunds never reach the pilot.
+3. Deploy.
+
+**Issuing a refund.** In the SQL editor: `select pilot_refund_quote('<checkout session id>');` gives the unused credits and `refund_cents`. Refund that amount for the payment in Stripe; the webhook then removes exactly those credits. A full refund as goodwill also works: it removes what's left and records the rest as written off.
+
+**Adding or removing credits by hand.** `select pilot_adjust_credits('<user id>', 5, 'Reason people will read in their history');` It needs a reason and refuses to go below zero. A balance changed any other way is still recorded, as "Changed directly in the database, with no reason recorded".
+
+**How the webhook decides.** It trusts only Stripe's own charge or dispute, finds the pilot checkout session for that payment, and passes the total refunded so far. Replays, duplicates, a refund racing a dispute, and a refund that arrives before the payment is fulfilled all take the pack back once. Refunds of payments that weren't pilot checkouts (the CiteShare sandbox is shared) are acknowledged and ignored.
+
+**Not handled yet.** A dispute that CiteShare later wins doesn't restore the credits automatically; add them back with `pilot_adjust_credits` if appropriate.
+
+**Stale pages.** When a save, check or checkout is refused because the session ended or changed in another tab, both pages now clear the old account's details straight away and say nothing was changed. After a sign-out elsewhere they show the signed-out state; after a different account signs in, they load that account, with its details and history together.
+
+Tests: 18 new checks in `tests/test_pilot_sql.js` (43 total), refund and credit-history checks in `tests/test_pilot.py` (67 total), cases 9 to 11 in `tests/test_pilot_page_account.js`, case 20 in `tests/test_owned_tools_hold.js`, and the payment kit now requires refunds to reverse credits (`EXPECT_REFUND_REVERSES_CREDITS = True`) with new race cases 13c and 13d.
+
 ## Before any paid public release
 
 Decide and approve actual pricing, credit policy, refunds, privacy/terms and support contact. Complete account recovery/deletion flows,

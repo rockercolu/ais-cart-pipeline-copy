@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let setup=null,account=null,revision=0,inventory=[],history=[];
+let setup=null,account=null,revision=0,inventory=[],history=[],creditEvents=null;
 // A password reset link returns here with a short-lived recovery token in the address fragment. Take it out of the
 // address bar straight away, so it isn't left in the browser history or shared by copying the link.
 let recovery=(()=>{
@@ -21,7 +21,38 @@ function checkRequestIdFor(uid){if(!pendingCheck||pendingCheckUser!==uid){pendin
 function checkoutRequestIdFor(uid){if(!checkoutRequest||checkoutRequestUser!==uid){checkoutRequest=crypto.randomUUID();checkoutRequestUser=uid;}return checkoutRequest;}
 async function api(action,method='GET',body){
  const response=await fetch('/api/pilot?action='+action,{method,headers:{'Content-Type':'application/json'},credentials:'same-origin',...(body?{body:JSON.stringify(body)}:{})});
- const data=await response.json();if(!response.ok)throw Object.assign(new Error(data.error?.message||'The request could not be completed.'),{status:response.status,code:data.error?.code,details:data.error||{}});return data;
+ const data=await response.json();
+ if(!response.ok){
+  const error=Object.assign(new Error(data.error?.message||'The request could not be completed.'),{status:response.status,code:data.error?.code,details:data.error||{}});
+  // A refusal because the session ended or changed in another tab means this page's account view is no longer
+  // valid. Clear it after the caller has shown its own message, so the old account isn't left on screen.
+  if(error.code==='account_changed'||(error.status===401&&!['session','login','signup','reset','new_password'].includes(action)))setTimeout(()=>accountLost(error),0);
+  throw error;
+ }
+ return data;
+}
+function accountLost(error){
+ if(!account)return;
+ const was=account.user?.email||'the previous account';
+ sessionRun++;account=null;inventory=[];history=[];creditEvents=null;renderRun++;
+ $('tools').value='';$('answer').textContent='';renderHistory();renderCredits();showAccount();
+ if(error.code==='account_changed'){
+  message('Nothing was changed. This page was showing '+was+', but a different account is signed in in another tab. Loading that account now.');
+  refresh();
+ }else message('Nothing was changed. You were signed out in another tab, so this page no longer shows '+was+'. Sign in again to continue.');
+}
+const CREDIT_LABEL={opening_balance:'Starting balance',purchase:'Bought checks',check_used:'Used a check',check_returned:'Credit returned',refund:'Refund',dispute:'Payment disputed',adjustment:'Adjusted by CiteShare'};
+function renderCredits(){
+ const list=$('creditHistory');
+ if(!creditEvents){list.innerHTML='<li><span class="what">Credit history isn’t available right now.</span></li>';return;}
+ list.innerHTML=creditEvents.map(e=>{
+  // The recorded note already says what happened; only hand adjustments need the label in front of it.
+  const label=esc(CREDIT_LABEL[e.kind]||e.kind);
+  const what=e.kind==='check_used'?(e.question?'Used a check: “'+esc(e.question)+'”':label):!e.note?label:e.kind==='adjustment'?label+': '+esc(e.note):esc(e.note);
+  const change=e.delta>0?'+'+e.delta:e.delta<0?'−'+Math.abs(e.delta):'0';
+  return '<li><span class="what">'+what+'</span><span class="change'+(e.delta<0?' down':'')+'">'+change+'</span>'+
+   '<span class="when">'+esc(new Date(e.created_at).toLocaleString())+'</span><span class="after">'+esc(e.balance_after)+' left</span></li>';
+ }).join('')||'<li><span class="what">No credit changes yet.</span></li>';
 }
 function message(text){$('message').textContent=text;$('message').hidden=false;}
 function offer(){const item=setup.offer;$('offerName').textContent=item.name;$('offerCredits').textContent=item.credits;$('offerAmount').textContent=new Intl.NumberFormat('en-US',{style:'currency',currency:item.currency}).format(item.amount/100);}
@@ -41,7 +72,11 @@ async function refresh(retried=false){
   if(saved.userId!==session.user?.id||recent.userId!==session.user?.id){if(!retried)return refresh(true);
    // Still can't tell which account this is: show no account's name, tools or saved checks until the page is refreshed.
    account=null;inventory=[];history=[];$('tools').value='';renderHistory();showAccount();message('Your account changed in another tab. Refresh this page.');return;}
-  account=session;inventory=saved.tools;revision=saved.revision;$('tools').value=inventory.join('\n');history=recent.checks;renderHistory();}
+  // Credit history is extra detail: if it can't load, the rest of the account still does.
+  let ledger=null;try{ledger=await api('credits');}catch{}
+  if(run!==sessionRun||seq!==refreshSeq)return;
+  account=session;inventory=saved.tools;revision=saved.revision;$('tools').value=inventory.join('\n');history=recent.checks;renderHistory();
+  creditEvents=ledger&&ledger.userId===session.user?.id?ledger.events:null;renderCredits();}
  catch(error){if(run!==sessionRun||seq!==refreshSeq)return;if(error.status!==401)message(error.message);account=null;}
  showAccount();
  

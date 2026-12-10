@@ -67,8 +67,8 @@ Both are settings at the top of `webhook/harness.py`:
    11a, 11b, 11c, 12), gets 401 `provider_rejected` today: the database error becomes a 400 at the REST
    layer and `pilot.py` `request()` turns 400 into 401. Once you choose a status, set it (for example `409`)
    and the cases pass or fail against it.
-2. `EXPECT_REFUND_REVERSES_CREDITS = False`. Refund and dispute events (13a, 13b) get 200 `ignored` and the
-   credits stay. Set `True` once refunds are handled; the cases then require the credits to be removed.
+2. `EXPECT_REFUND_REVERSES_CREDITS = True` since migration 004. Refund and dispute events (13a, 13b) must
+   remove the pack's credits, never below zero; 13c and 13d check duplicate and racing events reverse once.
 
 ## Controls, and seeing the suite catch a regression
 

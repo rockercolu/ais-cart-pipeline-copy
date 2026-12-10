@@ -1173,7 +1173,17 @@ async function pilotApi(action,method='GET',body){
   ...(body===undefined?{}:{body:JSON.stringify(body)})
  });
  const data=await response.json();
- if(!response.ok)throw Object.assign(new Error(data.error?.message||'Account request failed'),{status:response.status});
+ if(!response.ok){
+  const error=Object.assign(new Error(data.error?.message||'Account request failed'),{status:response.status,code:data.error?.code});
+  // Refused because the session ended or changed in another tab: this page's account view is no longer valid.
+  // Clear it right away (after the caller shows its message), then let a refresh show who is signed in now.
+  if(pilotShownUserId&&(error.code==='account_changed'||(error.status===401&&action!=='session')))setTimeout(()=>{
+   clearPilotAccountView();
+   $('pilotAccountStatus').textContent=error.code==='account_changed'?'Nothing was changed: a different account is signed in in another tab. Loading it now…':'Nothing was changed: you were signed out in another tab.';
+   refreshPilotOverview();
+  },0);
+  throw error;
+ }
  return data;
 }
 // Only the newest refresh may change the page: an older, slower one must not switch it back to an earlier account.

@@ -145,7 +145,7 @@ def handle(method,action,headers,raw):
                 'checkoutSetupChecks':{'accountSettingsPresent':all(c[k] for k in account_keys),'stripeTestKeyFormat':c['STRIPE_SECRET_KEY'].startswith('sk_test_') and len(c['STRIPE_SECRET_KEY'])>12,'webhookSecretFormat':c['STRIPE_WEBHOOK_SECRET'].startswith('whsec_') and len(c['STRIPE_WEBHOOK_SECRET'])>12},
                 'missing':[k for k,v in c.items() if not v]})
         if action=='webhook' and method=='POST':return response(200,webhook(headers,raw))
-        allowed={'signup':{'POST'},'login':{'POST'},'reset':{'POST'},'new_password':{'POST'},'logout':{'POST'},'session':{'GET'},'inventory':{'GET','PUT'},'history':{'GET','DELETE'},'checkout':{'POST'},'analyze':{'POST'},'ad':{'POST'}}
+        allowed={'signup':{'POST'},'login':{'POST'},'reset':{'POST'},'new_password':{'POST'},'logout':{'POST'},'session':{'GET'},'inventory':{'GET','PUT'},'history':{'GET','DELETE'},'credits':{'GET'},'checkout':{'POST'},'analyze':{'POST'},'ad':{'POST'}}
         if action not in allowed or method not in allowed[action]:raise PilotError(405,'method_not_allowed','That action or method is not supported.')
         if method!='GET':verify_origin(headers)
         try:body=json.loads(raw or b'{}')
@@ -174,7 +174,7 @@ def handle(method,action,headers,raw):
                 back=urllib.parse.quote(c['PILOT_ORIGIN'].rstrip('/')+'/pilot.html',safe='')
                 try:sb('/auth/v1/recover?redirect_to='+back,'POST',{'email':email.strip()})
                 except PilotError:raise PilotError(503,'reset_unavailable','We couldn’t send a reset email right now. Wait a minute, then try again.')
-            return response(200,{'sent':True,'message':'If that email has a pilot account, a reset link is on its way. Open it on this device.'})
+            return response(200,{'sent':True,'message':'If that email has a pilot account, a reset link is on its way. Use the email you first signed up with. If nothing arrives in a few minutes, check your spam folder, or ask CiteShare which email your pilot account uses.'})
         if action=='new_password':
             # The reset link signs the person in with a short-lived recovery token. Check it with the account
             # provider, save the new password with it, then keep them signed in.
@@ -229,6 +229,9 @@ def handle(method,action,headers,raw):
                 sb('/rest/v1/pilot_checks?id=eq.'+record+'&user_id=eq.'+uid,'DELETE',token=token,prefer='return=representation')
                 return response(200,{'deleted':True})
             return response(200,{'checks':sb('/rest/v1/pilot_checks?user_id=eq.'+uid+'&select=id,question,result,created_at&order=created_at.desc&limit=30',token=token),'userId':uid})
+        if action=='credits':
+            # Every change to this account's balance, newest first (migration 004), so the balance can be explained.
+            return response(200,{'events':rpc('pilot_credit_history',{'p_user':uid,'p_limit':50}) or [],'userId':uid})
         if action=='checkout':return response(200,checkout(uid,valid_id(body.get('requestId'))))
         if action=='ad':
             from .web import _decode_image
@@ -274,6 +277,7 @@ def webhook(headers,raw):
         event=json.loads(raw)
     except (ValueError,StopIteration):raise PilotError(400,'invalid_signature','Webhook signature verification failed.')
     if event.get('livemode') is not False:raise PilotError(400,'sandbox_only','Only sandbox events are accepted.')
+    if event.get('type') in ('charge.refunded','charge.dispute.created'):return reverse_payment(event)
     if event.get('type') not in ('checkout.session.completed','checkout.session.async_payment_succeeded'):return {'received':True,'ignored':True}
     sid=event.get('data',{}).get('object',{}).get('id','')
     if not isinstance(sid,str) or not sid.startswith('cs_test_'):raise PilotError(400,'invalid_session','Invalid sandbox session.')
@@ -284,6 +288,29 @@ def webhook(headers,raw):
     uid=valid_id(canonical.get('client_reference_id'))
     result=rpc('pilot_fulfill_order',{'p_session':sid,'p_user':uid,'p_amount':canonical.get('amount_total'),'p_currency':canonical.get('currency')})
     return {'received':True,**result}
+
+
+def reverse_payment(event):
+    """A refund or dispute for a pilot check pack takes its credits back under the unused-credit policy
+    (migration 004): never below zero, with anything already spent recorded as written off. Like fulfillment,
+    it trusts only what Stripe returns for the object, not the event body."""
+    kind='dispute' if event['type']=='charge.dispute.created' else 'refund'
+    oid=event.get('data',{}).get('object',{}).get('id','')
+    prefixes=('dp_','du_') if kind=='dispute' else ('ch_','py_')
+    if not isinstance(oid,str) or not oid.startswith(prefixes) or len(oid)>255:raise PilotError(400,'invalid_object','Invalid refund or dispute.')
+    canonical=stripe(('/disputes/' if kind=='dispute' else '/charges/')+urllib.parse.quote(oid,safe=''))
+    if canonical.get('livemode') is not False:raise PilotError(400,'sandbox_only','Only sandbox events are accepted.')
+    intent=canonical.get('payment_intent')
+    if not isinstance(intent,str) or not intent.startswith('pi_'):return {'received':True,'ignored':True,'reason':'not_a_checkout_payment'}
+    sessions=stripe('/checkout/sessions?limit=2&payment_intent='+urllib.parse.quote(intent,safe='')).get('data') or []
+    if len(sessions)!=1 or not str(sessions[0].get('id','')).startswith('cs_test_'):return {'received':True,'ignored':True,'reason':'not_a_pilot_payment'}
+    refunded=None
+    if kind=='refund':
+        refunded=canonical.get('amount_refunded')
+        if type(refunded) is not int or refunded<0 or canonical.get('amount')!=sessions[0].get('amount_total'):
+            raise PilotError(400,'invalid_payment','The refund does not match the payment.')
+    result=rpc('pilot_reverse_order',{'p_session':sessions[0]['id'],'p_kind':kind,'p_refunded':refunded})
+    return {'received':True,'kind':kind,**result}
 
 
 def run_check(uid,body):

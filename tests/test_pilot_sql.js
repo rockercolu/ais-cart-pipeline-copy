@@ -26,6 +26,13 @@ const OWNER='11111111-1111-4111-8111-111111111111', OTHER='22222222-2222-4222-82
  ok('Duplicate fulfillment grants credits once',(await row('select credits from pilot_accounts where user_id=$1',[OWNER])).credits===10);
  await assert.rejects(()=>q('select pilot_fulfill_order($1,$2,501,\'usd\')',['cs_test_sql',OWNER]));
  ok('Wrong payment amount rejected',true);
+ // Credit history and refunds (migration 004), applied to an account that already has a balance.
+ await db.exec(fs.readFileSync('migrations/004_credit_history_refunds.sql','utf8'));
+ await db.exec(fs.readFileSync('migrations/004_credit_history_refunds.sql','utf8'));
+ const events=async user=>(await q('select kind,delta,balance_after,written_off,reference,note from pilot_credit_events where user_id=$1 order by id',[user])).rows;
+ const credits=async user=>(await row('select credits from pilot_accounts where user_id=$1',[user])).credits;
+ let ev=await events(OWNER);
+ ok('Credit history migration is safe to rerun and gives an existing balance one opening line',ev.length===1&&ev[0].kind==='opening_balance'&&ev[0].delta===10&&ev[0].balance_after===10);
  const id='44444444-4444-4444-8444-444444444444',fp='a'.repeat(64);
  let result=await row('select pilot_reserve_check($1,$2,$3) as value',[OWNER,id,fp]);
  ok('Reservation decrements one credit atomically',result.value.status==='reserved_new'&&(await row('select credits from pilot_accounts where user_id=$1',[OWNER])).credits===9);
@@ -52,6 +59,49 @@ const OWNER='11111111-1111-4111-8111-111111111111', OTHER='22222222-2222-4222-82
  await q('select pilot_set_inventory($1,$2,0)',[OWNER,JSON.stringify(['Canva','ElevenLabs'])]);
  await assert.rejects(()=>q('select pilot_set_inventory($1,$2,0)',[OWNER,JSON.stringify(['Lost update'])]));
  ok('Inventory revision prevents lost updates',(await row('select tools from pilot_inventory where user_id=$1',[OWNER])).tools.length===2);
+ ev=await events(OWNER);
+ ok('Every credit change so far is in the history, with the reason',JSON.stringify(ev.map(e=>[e.kind,e.delta]))===JSON.stringify([['opening_balance',10],['check_used',-1],['check_used',-1],['check_returned',1],['check_used',-1],['check_returned',1]]));
+ const addsUp=async user=>{const rows=await events(user);let running=0;for(const e of rows){running+=e.delta;if(running!==e.balance_after)return false;}return running===await credits(user);};
+ ok('The history adds up to the balance, line by line',await addsUp(OWNER));
+ const hist=(await row('select pilot_credit_history($1,50) as value',[OWNER])).value;
+ ok('History shows newest first, with the question of a saved check',hist[0].kind==='check_returned'&&hist.some(h=>h.kind==='check_used'&&h.question==='Should I buy?'));
+ // Refund policy: buy 20, use 12, refund the unused 8 -> balance 0, nothing written off.
+ await q("insert into pilot_orders(session_id,user_id,request_id,amount,currency,credits) values('cs_test_pack20',$1,'88888888-8888-4888-8888-888888888888',1000,'usd',20)",[OTHER]);
+ await q("select pilot_fulfill_order('cs_test_pack20',$1,1000,'usd')",[OTHER]);
+ await q("select pilot_adjust_credits($1,-12,'Test: twelve checks used')",[OTHER]);
+ const quote=(await row("select pilot_refund_quote('cs_test_pack20') as value")).value;
+ ok('Refund quote: 8 of 20 credits unused, refund 400 of 1000 cents',quote.unused_credits===8&&quote.refund_cents===400);
+ let rev=(await row("select pilot_reverse_order('cs_test_pack20','refund',400) as value")).value;
+ ok('A refund of the unused part removes exactly those credits',rev.status==='reversed'&&rev.credits_removed===8&&rev.written_off===0&&await credits(OTHER)===0);
+ rev=(await row("select pilot_reverse_order('cs_test_pack20','refund',400) as value")).value;
+ ok('A replayed refund changes nothing',rev.status==='already_reversed'&&await credits(OTHER)===0);
+ rev=(await row("select pilot_reverse_order('cs_test_pack20','dispute',null) as value")).value;
+ ev=await events(OTHER);
+ ok('A later dispute takes back the rest, never below zero, and records the 12 spent as written off',
+   rev.credits_removed===0&&rev.written_off===12&&await credits(OTHER)===0&&ev.at(-1).kind==='dispute'&&ev.at(-1).delta===0&&ev.at(-1).written_off===12);
+ rev=(await row("select pilot_reverse_order('cs_test_pack20','refund',1000) as value")).value;
+ ok('A full refund after the dispute changes nothing more',rev.status==='already_reversed'&&(await row("select credits_reversed,written_off from pilot_orders where session_id='cs_test_pack20'")).written_off===12);
+ // A full refund when the balance still covers the pack.
+ await q("insert into pilot_orders(session_id,user_id,request_id,amount,currency,credits) values('cs_test_full',$1,'99999999-9999-4999-8999-999999999999',500,'usd',10)",[OWNER]);
+ await q("select pilot_fulfill_order('cs_test_full',$1,500,'usd')",[OWNER]);
+ rev=(await row("select pilot_reverse_order('cs_test_full','refund',500) as value")).value;
+ ok('A full refund removes the whole pack when it is unused',rev.credits_removed===10&&rev.written_off===0&&await credits(OWNER)===9);
+ // A refund that arrives before the payment is fulfilled.
+ await q("insert into pilot_orders(session_id,user_id,request_id,amount,currency,credits) values('cs_test_early',$1,'aaaaaaaa-0000-4000-8000-000000000001',500,'usd',10)",[OTHER]);
+ rev=(await row("select pilot_reverse_order('cs_test_early','refund',500) as value")).value;
+ const late=(await row("select pilot_fulfill_order('cs_test_early',$1,500,'usd') as value",[OTHER])).value;
+ ok('A refund before fulfillment means the late fulfillment adds nothing',rev.status==='reversed_before_fulfillment'&&late.credits_added===0&&await credits(OTHER)===0);
+ ok('A refund for an order the pilot never made is reported, not applied',(await row("select pilot_reverse_order('cs_test_unknown','refund',500) as value")).value.status==='unknown_order');
+ await assert.rejects(()=>q("select pilot_reverse_order('cs_test_full','refund',501)"));
+ ok('A refund larger than the payment is refused',true);
+ await assert.rejects(()=>q("select pilot_adjust_credits($1,-1,'Below zero')",[OTHER]));
+ await assert.rejects(()=>q("select pilot_adjust_credits($1,5,'')",[OTHER]));
+ ok('Manual adjustments need a reason and cannot go below zero',await credits(OTHER)===0);
+ await q('update pilot_accounts set credits=credits+2 where user_id=$1',[OTHER]);
+ ev=await events(OTHER);
+ ok('A change made by hand without a reason is still recorded',ev.at(-1).kind==='adjustment'&&ev.at(-1).delta===2&&/no reason recorded/.test(ev.at(-1).note));
+ ok('Both histories add up to their balances',await addsUp(OWNER)&&await addsUp(OTHER));
+ await q("select pilot_adjust_credits($1,-2,'Undo the test change')",[OTHER]);
  // Ad limit (finding 11): per user per hour first, then one shared daily ceiling.
  const ad=async(user,hourly,daily)=>(await row('select pilot_count_ad_call($1,$2,$3) as value',[user,hourly,daily])).value;
  const firstAd=await ad(OWNER,2,3),secondAd=await ad(OWNER,2,3),thirdAd=await ad(OWNER,2,3);
@@ -66,6 +116,12 @@ const OWNER='11111111-1111-4111-8111-111111111111', OTHER='22222222-2222-4222-82
  await assert.rejects(()=>q('select * from pilot_ad_usage'));
  await assert.rejects(()=>q('delete from pilot_ad_daily'));
  ok('Signed-in clients cannot call the ad counter or touch its tables',true);
+ ok('A signed-in client sees only its own credit history',(await q('select distinct user_id from pilot_credit_events')).rows.every(r=>r.user_id===OTHER));
+ await assert.rejects(()=>q('insert into pilot_credit_events(user_id,kind,delta,balance_after) values($1,\'adjustment\',100,100)',[OTHER]));
+ await assert.rejects(()=>q("select pilot_reverse_order('cs_test_full','refund',0)"));
+ await assert.rejects(()=>q("select pilot_adjust_credits($1,100,'Free credits')",[OTHER]));
+ await assert.rejects(()=>q("select pilot_refund_quote('cs_test_full')"));
+ ok('Signed-in clients cannot write history, reverse orders, adjust credits or read quotes',true);
  ok('RLS hides another account history',(await q('select * from pilot_checks')).rows.length===0);
  ok('RLS hides another inventory',(await q('select * from pilot_inventory')).rows.length===0);
  await assert.rejects(()=>q('update pilot_accounts set credits=999'));

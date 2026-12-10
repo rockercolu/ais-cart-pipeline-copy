@@ -55,17 +55,20 @@ one pending order. User B must be unchanged in every case. Cases 1, 2, 13a and 1
 | 11b | currency `eur` against stored `usd` | credits unchanged; status reported (currently 401) | known gap |
 | 11c | session of A with `client_reference_id` = B | credits of A and B unchanged; status reported (currently 401) | known gap |
 | 12 | paid session with no order row | no order or credit change; status reported (currently 401) | known gap |
-| 13a | `charge.refunded` for case 1 | currently 200 `ignored`, A keeps 13 | known gap |
-| 13b | `charge.dispute.created` for case 1 | currently 200 `ignored`, A keeps 13 | known gap |
+| 13a | `charge.refunded` (full) for case 1 | 200, the pack's 10 credits removed, A 13 -> 3 | money |
+| 13b | `charge.dispute.created` for the same payment | 200, nothing more removed, A stays 3 | money |
+| 13ab | 13a then 13b | the pack is taken back once in total | money |
+| 13c | 10 identical refund events at once, fresh order | exactly one reversal, A 13 -> 3, all 200 | race |
+| 13d | 5 refunds and 5 disputes of one payment at once | exactly one reversal, A 13 -> 3, all 200 | race |
 | 14a, 14b | header with a valid and an invalid `v1`, either order | 200 added, A 3 -> 13 | safety |
 | 15a | valid signature, body not JSON | 400 | safety |
 | 15b | valid signature, body a JSON array | 503 | safety |
 | 15c | no `Stripe-Signature` header | 400 | safety |
 | 15d | valid signature, no `livemode` key | 400 `sandbox_only` | safety |
 
-For the known gaps the money checks are still enforced: any credit added on cases 11a to 12, or any
-credit added on 13a/13b, is a `FAIL`. Only the HTTP status (11a to 12) and the refund behaviour (13a, 13b)
-are reported instead of checked. See `EXPECT_MISMATCH_STATUS` and `EXPECT_REFUND_REVERSES_CREDITS` at the
+For the known gaps the money checks are still enforced: any credit added on cases 11a to 12 is a `FAIL`.
+Only the HTTP status (11a to 12) is reported instead of checked. Refunds and disputes (13a to 13d) are
+handled since migration 004 and checked. See `EXPECT_MISMATCH_STATUS` and `EXPECT_REFUND_REVERSES_CREDITS` at the
 top of `webhook/harness.py`.
 
 ## Controls (`controls/`)
