@@ -27,6 +27,7 @@ jobs:
       - run: python tests/test_pilot.py
       - run: python tests/test_hardening.py
       - run: python tests/test_public_limit.py
+      - run: python tests/test_payment_restoration.py
       - run: python tests/test_service.py
       - run: node tests/test_page_journeys.js
       - run: node tests/test_owned_tools_hold.js
@@ -35,3 +36,4 @@ jobs:
       - run: npm install --no-save --ignore-scripts
       - run: npm run test:pilot:sql
       - run: node tests/test_public_limit_sql.js
+      - run: node tests/test_payment_restoration_sql.js

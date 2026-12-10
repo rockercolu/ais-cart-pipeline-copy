@@ -285,7 +285,8 @@ def webhook(headers,raw):
         event=json.loads(raw)
     except (ValueError,StopIteration):raise PilotError(400,'invalid_signature','Webhook signature verification failed.')
     if event.get('livemode') is not False:raise PilotError(400,'sandbox_only','Only sandbox events are accepted.')
-    if event.get('type') in ('charge.refunded','charge.dispute.created'):return reverse_payment(event)
+    if event.get('type') in ('charge.refunded','charge.dispute.created','charge.dispute.closed','refund.updated','refund.failed','charge.refund.updated'):
+        return reverse_payment(event)
     if event.get('type') not in ('checkout.session.completed','checkout.session.async_payment_succeeded'):return {'received':True,'ignored':True}
     sid=event.get('data',{}).get('object',{}).get('id','')
     if not isinstance(sid,str) or not sid.startswith('cs_test_'):raise PilotError(400,'invalid_session','Invalid sandbox session.')
@@ -302,23 +303,54 @@ def reverse_payment(event):
     """A refund or dispute for a pilot check pack takes its credits back under the unused-credit policy
     (migration 004): never below zero, with anything already spent recorded as written off. Like fulfillment,
     it trusts only what Stripe returns for the object, not the event body."""
-    kind='dispute' if event['type']=='charge.dispute.created' else 'refund'
+    kind='dispute' if event['type'].startswith('charge.dispute.') else 'refund'
     oid=event.get('data',{}).get('object',{}).get('id','')
-    prefixes=('dp_','du_') if kind=='dispute' else ('ch_','py_')
+    refund_object=event['type'] in ('refund.updated','refund.failed','charge.refund.updated')
+    prefixes=('dp_','du_') if kind=='dispute' else ('re_',) if refund_object else ('ch_','py_')
     if not isinstance(oid,str) or not oid.startswith(prefixes) or len(oid)>255:raise PilotError(400,'invalid_object','Invalid refund or dispute.')
-    canonical=stripe(('/disputes/' if kind=='dispute' else '/charges/')+urllib.parse.quote(oid,safe=''))
-    if canonical.get('livemode') is not False:raise PilotError(400,'sandbox_only','Only sandbox events are accepted.')
-    intent=canonical.get('payment_intent')
+    canonical=stripe(('/disputes/' if kind=='dispute' else '/refunds/' if refund_object else '/charges/')+urllib.parse.quote(oid,safe=''))
+    if not refund_object and canonical.get('livemode') is not False:raise PilotError(400,'sandbox_only','Only sandbox events are accepted.')
+    charge_id=canonical.get('charge') if kind=='dispute' or refund_object else oid
+    if not isinstance(charge_id,str) or not charge_id.startswith(('ch_','py_')):raise PilotError(400,'invalid_payment','Invalid charge reference.')
+    charge=canonical if kind=='refund' and not refund_object else stripe('/charges/'+urllib.parse.quote(charge_id,safe=''))
+    if charge.get('livemode') is not False:raise PilotError(400,'sandbox_only','Only sandbox events are accepted.')
+    intent=charge.get('payment_intent')
     if not isinstance(intent,str) or not intent.startswith('pi_'):return {'received':True,'ignored':True,'reason':'not_a_checkout_payment'}
     sessions=stripe('/checkout/sessions?limit=2&payment_intent='+urllib.parse.quote(intent,safe='')).get('data') or []
     if len(sessions)!=1 or not str(sessions[0].get('id','')).startswith('cs_test_'):return {'received':True,'ignored':True,'reason':'not_a_pilot_payment'}
-    refunded=None
-    if kind=='refund':
-        refunded=canonical.get('amount_refunded')
-        if type(refunded) is not int or refunded<0 or canonical.get('amount')!=sessions[0].get('amount_total'):
-            raise PilotError(400,'invalid_payment','The refund does not match the payment.')
-    result=rpc('pilot_reverse_order',{'p_session':sessions[0]['id'],'p_kind':kind,'p_refunded':refunded})
+    if type(charge.get('amount')) is not int or charge['amount']!=sessions[0].get('amount_total') or charge.get('currency')!=sessions[0].get('currency'):
+        raise PilotError(400,'invalid_payment','The reversal does not match the payment.')
+    sources=[]
+    for source_kind,route in (('refund','refunds'),('dispute','disputes')):
+        listed=reversal_list(route,charge_id)
+        if source_kind==kind and (kind=='dispute' or refund_object) and not any(x.get('id')==oid for x in listed):listed.append(canonical)
+        for item in listed:
+            if not isinstance(item.get('id'),str) or not item['id'].startswith(('re_',) if source_kind=='refund' else ('dp_','du_')) or item.get('livemode',False) is not False or item.get('charge')!=charge_id or item.get('currency')!=charge['currency'] or type(item.get('amount')) is not int or not 0<item['amount']<=charge['amount']:
+                raise PilotError(400,'invalid_payment','Invalid reversal source.')
+            sources.append({'id':item.get('id'),'kind':source_kind,'amount':item['amount'],'status':item.get('status')})
+    refunded=charge.get('amount_refunded')
+    if type(refunded) is not int or refunded<0 or refunded>charge['amount'] or refunded>sum(x['amount'] for x in {x['id']:x for x in sources if x['kind']=='refund'}.values()):
+        raise PilotError(503,'provider_unavailable','The payment sources could not be read completely.')
+    result=rpc('pilot_reconcile_reversals',{'p_session':sessions[0]['id'],'p_sources':sources})
     return {'received':True,'kind':kind,**result}
+
+
+def reversal_list(route,charge):
+    """Read all sources, not just the charge's ten embedded refunds. Fail closed on incomplete lists."""
+    path='/'+route+'?limit=100&charge='+urllib.parse.quote(charge,safe='')
+    items=[];cursor=None
+    for _ in range(10):
+        page=stripe(path+('&starting_after='+urllib.parse.quote(cursor,safe='') if cursor else ''))
+        if not isinstance(page,dict) or not isinstance(page.get('data'),list) or type(page.get('has_more')) is not bool:
+            raise PilotError(503,'provider_unavailable','The payment sources could not be read completely.')
+        rows=page['data']
+        if not all(isinstance(r,dict) for r in rows):raise PilotError(503,'provider_unavailable','Invalid payment sources.')
+        items.extend(rows)
+        if not page['has_more']:return items
+        next_cursor=rows[-1].get('id') if rows else None
+        if not isinstance(next_cursor,str) or not next_cursor or next_cursor==cursor:break
+        cursor=next_cursor
+    raise PilotError(503,'provider_unavailable','The payment sources could not be read completely.')
 
 
 def run_check(uid,body):

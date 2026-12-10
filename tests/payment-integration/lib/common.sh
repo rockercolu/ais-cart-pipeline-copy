@@ -41,7 +41,8 @@ create_db() {
   PGDATABASE=$1 P -f "$MIGRATION" || return 1
   # Later migrations (credit history and refunds) run on top, in order, as they would in Supabase.
   local m
-  for m in "$APP_DIR"/migrations/00[2-9]_*.sql; do
+  for m in "$APP_DIR"/migrations/*.sql; do
+    [ "$m" = "$MIGRATION" ] && continue
     [ -f "$m" ] && { PGDATABASE=$1 P -f "$m" || return 1; }
   done
   return 0

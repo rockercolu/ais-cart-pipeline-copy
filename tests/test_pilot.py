@@ -41,9 +41,10 @@ class Providers:
     if name=='pilot_reclaim_stale':return 0
     if name=='pilot_credit_history':
      return [{'id':1,'kind':'purchase','delta':10,'balance_after':10,'written_off':0,'note':'Bought a pack of 10 checks','created_at':'2026-12-10T00:00:00Z','question':None,'for':u}]
-    if name=='pilot_reverse_order':
+    if name=='pilot_reconcile_reversals':
      # The policy itself is tested against the real migration (test_pilot_sql.js and the payment kit).
-     self.reversals.append((body['p_session'],body['p_kind'],body['p_refunded']))
+     sources=body['p_sources'];disputed=any(s['kind']=='dispute' and s['status'] not in ('won','warning_closed') for s in sources)
+     self.reversals.append((body['p_session'],'dispute' if disputed else 'refund',None if disputed else sum(s['amount'] for s in sources if s['kind']=='refund' and s['status'] not in ('failed','canceled'))))
      return {'status':'reversed','credits_removed':0,'written_off':0}
     if name=='pilot_count_ad_call':
      # Mirrors migrations/003: the per-user hourly count is checked before the shared daily count.
@@ -109,6 +110,10 @@ class Providers:
    if path=='/v1/checkout/sessions':   # list sessions for one payment intent
     return {'data':[v for v in self.sessions.values() if v.get('payment_intent')==q['payment_intent'][0]][:int(q['limit'][0])]}
    return self.sessions[path.rsplit('/',1)[-1]]
+  if path=='/v1/refunds':
+   charge=self.charges[q['charge'][0]]
+   return {'has_more':False,'data':[{'id':'re_'+charge['id'],'charge':charge['id'],'amount':charge['amount_refunded'],'currency':charge['currency'],'status':'succeeded'}] if charge['amount_refunded'] else []}
+  if path=='/v1/disputes':return {'has_more':False,'data':[x for x in self.disputes.values() if x.get('charge')==q['charge'][0]]}
   if url.startswith('https://api.stripe.com/v1/charges/'):return self.charges[path.rsplit('/',1)[-1]]
   if url.startswith('https://api.stripe.com/v1/disputes/'):return self.disputes[path.rsplit('/',1)[-1]]
   raise AssertionError('Unexpected provider route: '+url)
@@ -180,7 +185,7 @@ with patch.dict(os.environ,ENV,clear=True):
   status,data=signed('charge.refunded',{'id':'ch_1','amount_refunded':500})
   check('A refund reverses the pilot order by what Stripe says was refunded, not the event body',
         status==200 and data['kind']=='refund' and provider.reversals[-1]==(sid,'refund',200))
-  provider.disputes['dp_1']={'id':'dp_1','livemode':False,'payment_intent':'pi_test_1','charge':'ch_1','amount':500}
+  provider.disputes['dp_1']={'id':'dp_1','livemode':False,'payment_intent':'pi_test_1','charge':'ch_1','amount':500,'currency':'usd','status':'needs_response'}
   status,data=signed('charge.dispute.created',{'id':'dp_1'})
   check('A dispute reverses the whole pilot order',status==200 and provider.reversals[-1]==(sid,'dispute',None))
   done=len(provider.reversals)
