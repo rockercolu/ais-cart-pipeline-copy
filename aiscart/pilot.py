@@ -108,11 +108,17 @@ def identity(headers):
         token=session['access_token']
     except (ValueError,KeyError,TypeError):raise PilotError(401,'sign_in_required','Sign in to use your account.')
     updated=None
-    try:user=sb('/auth/v1/user',token=token)
+    try:
+        try:user=sb('/auth/v1/user',token=token)
+        except PilotError as e:
+            if e.status!=401 or not session.get('refresh_token'):raise
+            session=sb('/auth/v1/token?grant_type=refresh_token','POST',{'refresh_token':session['refresh_token']})
+            token=session['access_token'];user=sb('/auth/v1/user',token=token);updated=session_cookie(session)
     except PilotError as e:
-        if e.status!=401 or not session.get('refresh_token'):raise
-        session=sb('/auth/v1/token?grant_type=refresh_token','POST',{'refresh_token':session['refresh_token']})
-        token=session['access_token'];user=sb('/auth/v1/user',token=token);updated=session_cookie(session)
+        # The session itself is gone (signed out elsewhere, expired, revoked). Pages treat only sign-in codes as
+        # "this account view is no longer valid"; other 401s (a provider refusing one request) are not.
+        if e.status==401:raise PilotError(401,'session_expired','Your session ended. Sign in again to continue.')
+        raise
     try:uuid.UUID(user['id'])
     except (KeyError,ValueError):raise PilotError(401,'invalid_identity','The account identity could not be verified.')
     allowed_email(user.get('email'))
@@ -236,13 +242,15 @@ def handle(method,action,headers,raw):
         if action=='ad':
             from .web import _decode_image
             from .ad import extract_ad
-            from .meta import client_from_env
-            check_ad_limit(uid)
+            from .meta import client_from_env,MetaError
+            # Check the upload and setup first, so a bad image or missing setup never uses up an ad check.
             try:image,mime=_decode_image(body.get('image'))
             except ValueError as e:raise PilotError(400,'invalid_image',str(e))
             client=client_from_env()
             if client is None:raise PilotError(503,'model_not_configured','Advertisement extraction is not configured.')
-            return response(200,extract_ad(image,mime,client))
+            check_ad_limit(uid)
+            try:return response(200,extract_ad(image,mime,client))
+            except MetaError:raise PilotError(502,'ad_read_failed','The ad couldn’t be read right now. Please try again in a moment.')
         if action=='analyze':return response(200,run_check(uid,body))
     except PilotError as e:return response(e.status,{'error':{'code':e.code,'message':e.message}})
     except Exception:

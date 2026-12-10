@@ -48,7 +48,16 @@ class StepError(Exception):
 def analyze(image, mime, question, client, settings, review="auto"):
     """image: raw bytes. review: auto | always | never. Returns the result dict; raises StepError if a call fails."""
     question = (question or "").strip() or "Should I complete this purchase?"
-    calls = []
+    calls, stage = [], ["extract"]
+    try:
+        return _run(image, mime, question, client, settings, review, calls, stage)
+    except (AttributeError, TypeError, KeyError, IndexError, ValueError) as e:
+        # A model answer that is valid JSON but the wrong shape (a list, a string, a field of the wrong type)
+        # is a failed model call, reported like one, never a crash.
+        raise StepError(stage[0], MetaError(f"The model's {stage[0]} answer did not have the expected shape ({type(e).__name__})"), calls)
+
+
+def _run(image, mime, question, client, settings, review, calls, stage):
 
     def call(step, model, system, text, img, name, schema, hint=None):
         reasoning = settings.get(f"{step}_reasoning", settings.get("reasoning"))
@@ -57,6 +66,9 @@ def analyze(image, mime, question, client, settings, review="auto"):
                                                  settings.get("temperature"), reasoning, hint)
         except MetaError as e:
             raise StepError(step, e, calls)
+        stage[0] = step
+        if not isinstance(parsed, dict):
+            raise StepError(step, MetaError(f"The model's {step} answer was not a JSON object"), calls)
         calls.append({"step": step, "model": model, "reasoning_effort": reasoning, "latency_s": latency,
                       "input_tokens": usage.get("prompt_tokens"), "output_tokens": usage.get("completion_tokens"),
                       "est_cost_usd": est_cost(model, usage)})

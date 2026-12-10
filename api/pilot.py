@@ -7,7 +7,8 @@ sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
 from aiscart.pilot import handle
 class handler(BaseHTTPRequestHandler):
     def _run(self,method):
-        n=int(self.headers.get('Content-Length') or 0)
+        try:n=max(0,int(self.headers.get('Content-Length') or 0))
+        except ValueError:n=0
         if n>4400000:
             self.send_response(413);self.end_headers();return
         action=parse_qs(urlparse(self.path).query).get('action',['status'])[0]

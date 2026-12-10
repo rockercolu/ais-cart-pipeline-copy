@@ -1,6 +1,7 @@
 """Calls to Meta's Model API (OpenAI-compatible Chat Completions), plus a mock client for building without a key."""
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -63,7 +64,7 @@ class MetaClient:
                 status, raw = r.status, r.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
             status, raw = e.code, e.read().decode("utf-8", "replace")
-        except (urllib.error.URLError, TimeoutError) as e:
+        except (OSError, http.client.HTTPException) as e:   # URLError, timeouts, and connections cut mid-answer
             raise MetaError(f"Could not reach Meta's API: {getattr(e, 'reason', e)}")
         latency = round(time.perf_counter() - t0, 3)
         if status != 200:

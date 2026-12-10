@@ -15,7 +15,7 @@ from .goal import GOAL_VERSION, GOAL_VERSION_V2, MAX_GOAL, interpret_goal
 from .meta import MetaError, client_from_env
 
 MAX_BODY = int(os.environ.get("MAX_BODY_BYTES", "4400000"))  # Vercel caps request bodies at 4.5 MB
-MIMES = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF8": "image/gif", b"RIFF": "image/webp"}
+MIMES = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF8": "image/gif"}
 
 _hits, _lock = {}, threading.Lock()
 
@@ -75,6 +75,8 @@ def _decode_image(value):
     except (binascii.Error, ValueError):
         raise ValueError("\"image\" is not valid base64.")
     mime = next((m for sig, m in MIMES.items() if raw.startswith(sig)), None)
+    if mime is None and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":   # RIFF alone is also WAV and AVI
+        mime = "image/webp"
     if not mime:
         raise ValueError("The image must be PNG, JPEG, WebP or GIF.")
     return raw, mime
@@ -114,9 +116,11 @@ def handle(method, path, headers, body):
         return _goal(body)
     try:
         req = json.loads(body or b"{}")
+        if not isinstance(req, dict):
+            raise ValueError("Send a JSON object.")
         image, mime = _decode_image(req.get("image"))
     except ValueError as e:
-        return _error(400, "bad_request", str(e) if "JSON" not in str(e) else "Body must be JSON.")
+        return _error(400, "bad_request", str(e) if "JSON" not in str(e) or "object" in str(e) else "Body must be JSON.")
     if path == "/api/ad":
         client = client_from_env()
         if client is None:

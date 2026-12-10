@@ -11,7 +11,10 @@ ROUTE = "/api/health"
 
 class handler(BaseHTTPRequestHandler):
     def _run(self, method):
-        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            n = max(0, int(self.headers.get("Content-Length") or 0))
+        except ValueError:
+            n = 0
         body = self.rfile.read(n) if n else b""
         status, headers, out = handle(method, ROUTE, dict(self.headers), body)
         self.send_response(status)

@@ -38,10 +38,13 @@ def extract_ad(image, mime, client):
     cleaned = {}
     for key in ("advertiser", "product"):
         cleaned[key] = str(data.get(key) or "")[:200]
+    def items(key):   # a field that should be a list but came back as something else counts as empty
+        value = data.get(key)
+        return value[:15] if isinstance(value, list) else []
     cleaned["claims"] = [{"text": str(c.get("text") or "")[:500], "evidence": str(c.get("evidence") or "")[:250]}
-                         for c in (data.get("claims") or [])[:15] if isinstance(c, dict)]
+                         for c in items("claims") if isinstance(c, dict)]
     for key in ("offers", "links", "missing_information"):
-        cleaned[key] = [str(x)[:300] for x in (data.get(key) or [])[:15] if isinstance(x, str)]
+        cleaned[key] = [str(x)[:300] for x in items(key) if isinstance(x, str)]
     return {"status": "extracted", "mode": "live", "extraction": cleaned,
             "verification": "unverified_advertising_claims", "recommendation": "RESEARCH",
             "message": "Promotional claims extracted from image; not independently verified.",

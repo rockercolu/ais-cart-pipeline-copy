@@ -1177,7 +1177,8 @@ async function pilotApi(action,method='GET',body){
   const error=Object.assign(new Error(data.error?.message||'Account request failed'),{status:response.status,code:data.error?.code});
   // Refused because the session ended or changed in another tab: this page's account view is no longer valid.
   // Clear it right away (after the caller shows its message), then let a refresh show who is signed in now.
-  if(pilotShownUserId&&(error.code==='account_changed'||(error.status===401&&action!=='session')))setTimeout(()=>{
+  // Only sign-in codes mean the session is gone; another 401 (a provider refusing one request) is not.
+  if(pilotShownUserId&&(error.code==='account_changed'||(['sign_in_required','session_expired','invalid_identity'].includes(error.code)&&action!=='session')))setTimeout(()=>{
    clearPilotAccountView();
    $('pilotAccountStatus').textContent=error.code==='account_changed'?'Nothing was changed: a different account is signed in in another tab. Loading it now…':'Nothing was changed: you were signed out in another tab.';
    refreshPilotOverview();

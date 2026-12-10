@@ -244,6 +244,14 @@ async function signedIn(uid, tools) {
   assert.equal(page.run('account && account.user.id'), A, 'then the account signed in now is loaded, all together');
   assert.equal(page.element('tools').value, 'Canva');
 
+  // 11a. A 401 that isn't about the session (an account service refusing one request) leaves the account alone.
+  page = await signedIn(A, ['Canva']);
+  page.element('saveTools').onclick();
+  (await page.next('inventory')).resolve(reply(401, {error: {code: 'provider_rejected', message: 'The request could not be verified.'}}));
+  await tick(6);
+  assert.equal(page.run('account && account.user.id'), A, 'not treated as a sign-out');
+  assert.equal(page.element('tools').value, 'Canva');
+  assert.match(page.element('message').textContent, /could not be verified/);
   // 11. A save refused because this account signed out elsewhere clears the view and asks to sign in again.
   page = await signedIn(A, ['Canva']);
   page.element('saveTools').onclick();

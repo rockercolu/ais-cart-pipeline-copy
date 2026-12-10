@@ -237,10 +237,24 @@ with patch.dict(os.environ,ENV,clear=True):
   with patch.dict(os.environ,{'PILOT_AD_LIMIT_PER_HOUR':'not-a-number','PILOT_AD_LIMIT_PER_DAY':'0'}):
    check('Invalid ad limits fall back to safe defaults',pilot.limit_from_env('PILOT_AD_LIMIT_PER_HOUR',60)==60 and pilot.limit_from_env('PILOT_AD_LIMIT_PER_DAY',500)==500)
   check('Ad checks require sign-in',call('ad','POST',ad_body,who=False)[0]==401)
+  # A bad upload or a failed model call: the first never uses an ad check, the second says what happened.
+  provider.ad_user={};provider.ad_daily=0
+  with patch('aiscart.meta.client_from_env',return_value=object()):
+   bad=call('ad','POST',{'image':base64.b64encode(b'not an image').decode()})
+   check('An unreadable ad image is refused without using an ad check',bad[0]==400 and bad[2]['error']['code']=='invalid_image' and provider.ad_user.get(OWNER) is None)
+   from aiscart.meta import MetaError
+   with patch('aiscart.ad.extract_ad',side_effect=MetaError('down',503)):
+    failed=call('ad','POST',ad_body)
+   check('A failed ad read says so, without a payment message',failed[0]==502 and failed[2]['error']['code']=='ad_read_failed' and 'payment' not in failed[2]['error']['message'])
+  with patch('aiscart.meta.client_from_env',return_value=None):
+   check('Ad checks without a model configured use no ad check',call('ad','POST',ad_body)[0]==503 and provider.ad_user.get(OWNER)==1)
   status,_,data=call('credits')
   check('Credit history is read for the signed-in account only, and says whose it is',
         status==200 and data['userId']==OWNER and data['events'][0]['for']==OWNER and data['events'][0]['kind']=='purchase')
   check('Credit history requires sign-in',call('credits',who=False)[0]==401)
+  status,_,data=call('inventory',who=False,extra={'Cookie':pilot.session_cookie({'access_token':'expired-token'}).split(';')[0]})
+  check('An expired session with no refresh token says the session ended, distinct from other refusals',
+        status==401 and data['error']['code']=='session_expired')
   # Sign-in address and password reset.
   check('Status names the one address that accepts account actions',call('status',who=False)[2]['pilotOrigin']==ENV['PILOT_ORIGIN'])
   status,_,data=call('reset','POST',{'email':'owner@example.test'},who=False)
