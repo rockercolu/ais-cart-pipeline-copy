@@ -246,7 +246,12 @@ footer a { color: inherit; }
 .pilot-receipt .shot img {display:block;min-width:0;max-width:100%;width:100%;box-sizing:border-box;}
 .pilot-receipt .glance h3 {margin:0;overflow-wrap:anywhere;}
 @media(max-width:560px){.pilot-receipt{grid-template-columns:minmax(0,1fr)}.pilot-receipt .shot{max-width:120px}.pilot-receipt .line .stamp{max-width:100%;box-sizing:border-box}}
-.stamp.RESEARCH { color:#155e75; background:#ecfeff; } .ad-receipt .ad-verdict { display:flex; flex-wrap:wrap; align-items:center; gap:16px; margin:16px 0 20px; } .ad-verdict .stamp { display:inline-block; font-size:clamp(24px,4vw,36px); max-width:100%; box-sizing:border-box; } .ad-verdict strong { flex:1 1 180px; } .ad-receipt { display:block; } .ad-receipt p { margin:8px 0; } .ad-receipt h3 { margin:16px 0 6px; } .ad-receipt ul { margin:6px 0 12px; } .ad-receipt details { margin:12px 0; } #adQuestion { width:100%; box-sizing:border-box; }
+.stamp.RESEARCH { color:#155e75; background:#ecfeff; }
+.ad-glance { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; margin:4px 0 16px; }
+.ad-glance section { border:1px solid var(--line); border-radius:12px; padding:12px 14px; background:var(--slip); }
+.ad-receipt .ad-glance h3 { font-size:14px; margin:0 0 6px; color:var(--ink-2); font-weight:650; }
+.ad-glance p, .ad-glance ul { margin:4px 0; font-size:15px; } .ad-glance ul { padding-left:18px; }
+.ad-full > summary { cursor:pointer; font-weight:650; padding:8px 0; } .ad-receipt .ad-verdict { display:flex; flex-wrap:wrap; align-items:center; gap:16px; margin:16px 0 20px; } .ad-verdict .stamp { display:inline-block; font-size:clamp(24px,4vw,36px); max-width:100%; box-sizing:border-box; } .ad-verdict strong { flex:1 1 180px; } .ad-receipt { display:block; } .ad-receipt p { margin:8px 0; } .ad-receipt h3 { margin:16px 0 6px; } .ad-receipt ul { margin:6px 0 12px; } .ad-receipt details { margin:12px 0; } #adQuestion { width:100%; box-sizing:border-box; }
 </style>
 </head>
 <body>
@@ -1010,7 +1015,7 @@ function adCapabilityMatches(c, text, product = "") {
   if (!c.broadPattern || !c.broadPattern.test(text)) return false;
   return c.context.test(text) || (c.contextProducts || []).some(n => n.toLowerCase() === product.toLowerCase());
 }
-function adOwnedComparison(x, goal, inventory = owned) {
+function adComparison(x, inventory = owned) {
   const product = String(x.product || x.advertiser || "").trim();
   const exact = inventory.filter(t => t.toLowerCase() === product.toLowerCase());
   const claims = (x.claims || []).map(c => String(c.text || ""));
@@ -1022,6 +1027,46 @@ function adOwnedComparison(x, goal, inventory = owned) {
   })).filter(c => c.tools.length);
   const assessed = capabilities.map(c => c.label);
   const paidAd = assessed.includes("paid advertising (display, audio, video or podcast)");
+  return {product, exact, overlaps, assessed, paidAd};
+}
+// The three answers a shopper needs at a glance; everything behind them stays one click away.
+function adGlance(x, inventory, editorial, signedIn) {
+  const {exact, overlaps, paidAd} = adComparison(x, inventory);
+  const adv = String(x.advertiser || "").trim(), prod = String(x.product || "").trim();
+  // "Spotify: Spotify Ad Studio" says the advertiser twice; the product name alone is enough then.
+  const name = (prod && adv && !prod.toLowerCase().includes(adv.toLowerCase()) ? `${adv}: ${prod}` : prod || adv) || "An advertiser we couldn’t read";
+  const claims = (x.claims || []).map(c => c.text).filter(Boolean);
+  const more = claims.length > 2 ? `<span class="muted"> and ${claims.length - 2} more claim${claims.length - 2 === 1 ? "" : "s"}</span>` : "";
+  const tells = `<p><strong>${esc(name)}</strong></p>${claims.length ? claims.slice(0, 2).map((c, i) => `<p>“${esc(c)}”${i === Math.min(claims.length, 2) - 1 ? more : ""}</p>`).join("") : "<p>No legible claims.</p>"}${(x.offers || []).length ? `<p class="muted">Offer: ${esc(x.offers[0])}</p>` : ""}`;
+  const verify = [];
+  if (paidAd) verify.push("Who you can reach, the minimum spend, and how you’d measure sign-ups");
+  // Skip gaps the paid-ad line already covers, so the three slots go to different things.
+  const gaps = (x.missing_information || []).filter(m => m && !(paidAd && /spend|budget|target|audience|reach/i.test(m)));
+  // Price, renewal and cancellation always get a slot unless the lines shown already name them.
+  const uncovered = shown => [[/price|cost|fee/i, "the real price"], [/renew/i, "renewal"], [/cancel/i, "how to cancel"]]
+    .filter(([re]) => !shown.some(v => re.test(v))).map(([, words]) => words);
+  const room = 3 - verify.length;
+  let chosen = gaps.slice(0, room), rest = uncovered([...verify, ...chosen]);
+  if (rest.length && chosen.length === room) { chosen = chosen.slice(0, room - 1); rest = uncovered([...verify, ...chosen]); }
+  verify.push(...chosen);
+  if (rest.length) {
+    const line = rest.length === 1 ? rest[0] : rest.slice(0, -1).join(", ") + " and " + rest[rest.length - 1];
+    verify.push(line[0].toUpperCase() + line.slice(1));
+  }
+  const ownTool = editorial?.ownedRecommendation?.toolName;
+  const have = exact.length ? `<p><strong>You may already have it:</strong> ${esc(exact.join(", "))} is in your tools. Check before buying again.</p>`
+    : overlaps.length ? `<p><strong>Maybe:</strong> ${overlaps.map(o => `${esc(o.tools.join(", "))} (${esc(o.capability)})`).join("; ")}. Compare features and plan limits first.</p>`
+    : ownTool ? `<p><strong>Maybe:</strong> ${esc(ownTool)}, from our editorial library. Check it fits the job.</p>`
+    : inventory.length ? `<p>None of your ${inventory.length} saved tools obviously does this. That isn’t proof it’s needed.</p>`
+    : `<p class="muted">${signedIn ? "Save the tools you already pay for to check this." : "Sign in and save your tools to check this."}</p>`;
+  return `<div class="ad-glance">
+    <section><h3>What the ad tells us</h3>${tells}</section>
+    <section><h3>Verify before spending</h3><ul>${[...new Set(verify)].slice(0, 3).map(v => `<li>${esc(v)}</li>`).join("")}</ul></section>
+    <section><h3>Could a tool you have do this?</h3>${have}</section>
+  </div>`;
+}
+function adOwnedComparison(x, goal, inventory = owned) {
+  const {exact, overlaps, assessed, paidAd} = adComparison(x, inventory);
   return `<h3>Compare with tools you already have</h3>
     ${goal ? `<p><strong>Your intended use:</strong> ${esc(goal)}</p>` : '<p class="muted">Add what you would use it for to make the comparison more useful.</p>'}
     ${paidAd ? `<p><strong>Audience fit:</strong> The ad does not establish whether you can reach your intended audience. Verify targeting options, minimum spend, and how you can measure sign-ups or another conversion.</p>` : ""}
@@ -1096,15 +1141,20 @@ $("goAd").onclick = async () => {
         if(response.ok) editorial=await response.json();
       } catch (_) { /* Extraction remains usable if recommendation fails. */ }
       if (run !== state.run) return;
-      $("result").innerHTML = `<div class="ad-receipt"><h2>Advertisement analysis — experimental</h2><div class="ad-verdict line"><span class="stamp in RESEARCH">RESEARCH</span><strong>Do not purchase on this evidence alone.</strong></div>${fixture ? `<p><strong>Simulated advertisement:</strong> test fixture indicated by filename or extracted text. Not a real offer.</p>` : ""}<p><strong>Account inventory:</strong> ${inventory.length} saved tools (access and plans not verified).</p>${proposed}${question ? `<details><summary>Your question</summary><p>${esc(question)}</p><p>This is a preliminary research recommendation, not a tailored model answer.</p></details>` : ""}
+      $("result").innerHTML = `<div class="ad-receipt"><h2>Advertisement analysis — experimental</h2><div class="ad-verdict line"><span class="stamp in RESEARCH">RESEARCH</span><strong>Do not purchase on this evidence alone.</strong></div>${fixture ? `<p><strong>Simulated advertisement:</strong> test fixture indicated by filename or extracted text. Not a real offer.</p>` : ""}
+        ${adGlance(x, inventory, editorial, Boolean(adUser))}
+        <details class="ad-full"><summary>Full claims and evidence</summary>
+        ${question ? `<h3>Your question</h3><p>${esc(question)}</p><p class="muted">This is a preliminary research recommendation, not a tailored model answer.</p>` : ""}
         <p><strong>Advertiser:</strong> ${esc(x.advertiser || "Not legible")}</p><p><strong>Product:</strong> ${esc(x.product || "Not legible")}</p>
         <h3>Claims visible in the screenshot</h3><ul>${(x.claims || []).map(c=>`<li>${esc(c.text)}</li>`).join("") || "<li>No legible claims found</li>"}</ul>
         <h3>Advertised offers</h3><ul>${(x.offers || []).map(c=>`<li>${esc(c)}</li>`).join("") || "<li>None legible</li>"}</ul>
         <h3>Still needs verification</h3><ul>${(x.missing_information || []).map(c=>`<li>${esc(c)}</li>`).join("") || "<li>Pricing, renewal, cancellation, and feature evidence</li>"}</ul>
         ${adOwnedComparison(x, goal, inventory)}
+        <p><strong>Account inventory:</strong> ${inventory.length} saved tools (access and plans not verified).</p>${proposed}
         <h3>Editorial comparison</h3>${editorial?.ownedRecommendation ? toolBlock(editorial.ownedRecommendation,"Existing tool to investigate","have") : editorial?.ownedWorkflow?.length ? `<ul>${editorial.ownedWorkflow.map(t=>`<li>${esc(t.toolName)} — ${esc(t.role||t.bestFor||"Check suitability")}</li>`).join("")}</ul>` : `<p>${editorial ? "No owned-tool match in the current editorial library. This is not proof of a gap." : "Editorial comparison unavailable."}</p>`}
         <h3>Before spending money</h3><p>Do not purchase on this advertisement alone. Confirm the real offer, ongoing charges, cancellation and whether your existing tools can perform the intended job.</p>
-        <details class="evidence"><summary>View extracted evidence</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(JSON.stringify(x,null,2))}</pre></details><p class="muted">AI vision extraction only. No independent research, purchase approval, or subscription signup.</p></div>`;
+        <h3>Extracted evidence</h3><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(JSON.stringify(x,null,2))}</pre>
+        </details><p class="muted">AI vision extraction only. No independent research, purchase approval, or subscription signup.</p></div>`;
       showAnswerPanel();
     } catch (err) {
       if (run === state.run) { $("result").innerHTML = `<div class="err">${esc(err.message)}. No claims were verified.</div>`; showAnswerPanel(); }

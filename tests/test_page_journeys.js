@@ -57,6 +57,33 @@ const beehiivAd = run(`adOwnedComparison({product: "beehiiv", claims: [{text: "G
 assert.match(beehiivAd, /email marketing and audience growth/);
 assert.match(beehiivAd, /Mailchimp/);
 assert.ok(capabilitiesOf('Kit', 'Grow your audience').includes(EMAIL), 'Kit counts as an email tool by product name');
+// The ad receipt's three answers up front.
+const glance = (x, inv, editorial = null, signedIn = true) => run(`adGlance(${JSON.stringify(x)}, ${JSON.stringify(inv)}, ${JSON.stringify(editorial)}, ${signedIn})`);
+const spotifyGlance = glance({advertiser: 'Spotify', product: 'Spotify Ad Studio', claims: [{text: 'Reach your audience'}, {text: 'Audio ads that play between songs'}, {text: 'Start with any budget'}, {text: 'Track results'}],
+  offers: ['Get $250 in ad credit'], missing_information: ['Minimum spend', 'Targeting options', 'Cancellation terms', 'Contract length']}, ['Mailchimp', 'Canva']);
+assert.match(spotifyGlance, /What the ad tells us[\s\S]*<strong>Spotify Ad Studio<\/strong>/, 'the advertiser is not repeated when the product already names it');
+assert.match(glance({advertiser: 'Acme', product: 'Leadfinder', claims: []}, []), /Acme: Leadfinder/);
+assert.match(spotifyGlance, /<p>“Reach your audience”<\/p><p>“Audio ads that play between songs”/, 'one claim per line');
+assert.match(spotifyGlance, /and 2 more claims/);
+assert.match(spotifyGlance, /Offer: Get \$250 in ad credit/);
+assert.equal((spotifyGlance.match(/<li>/g) || []).length, 3, 'at most three things to verify');
+assert.match(spotifyGlance, /Who you can reach, the minimum spend/);
+assert.doesNotMatch(spotifyGlance, /<li>Minimum spend|<li>Targeting options/, 'no repeats of the paid-ad line');
+assert.match(spotifyGlance, /<li>Cancellation terms/);
+assert.match(spotifyGlance, /<li>The real price and renewal<\/li>/, 'the reminder skips what the ad\'s own gaps cover');
+assert.match(glance({product: 'X', claims: []}, []), /<li>The real price, renewal and how to cancel<\/li>/);
+const crowded = glance({product: 'Y', claims: [], missing_information: ['Data export', 'Team seats', 'Cancellation terms', 'Refund policy']}, []);
+assert.equal((crowded.match(/<li>/g) || []).length, 3);
+assert.match(crowded, /<li>The real price, renewal and how to cancel<\/li>/, 'a cancellation gap that is not shown does not hide the reminder');
+assert.match(spotifyGlance, /None of your 2 saved tools obviously does this/, 'Spotify is not matched to Mailchimp');
+assert.match(glance({product: 'beehiiv', claims: [{text: 'Grow your audience'}]}, ['Mailchimp']), /Maybe:<\/strong> Mailchimp \(email marketing and audience growth\)/);
+assert.match(glance({product: 'Canva', claims: []}, ['canva']), /You may already have it/);
+assert.match(glance({product: 'Notion', claims: []}, [], {ownedRecommendation: {toolName: 'Google Docs'}}), /Maybe:<\/strong> Google Docs, from our editorial library/);
+assert.match(glance({product: 'X', claims: []}, [], null, false), /Sign in and save your tools/);
+assert.match(glance({product: 'X', claims: []}, [], null, true), /Save the tools you already pay for/);
+const hostile = glance({advertiser: '<img src=x onerror=alert(1)>', claims: [{text: '<script>x</script>'}], offers: ['<b>o</b>'], missing_information: ['<i>m</i>']}, ['<u>t</u>']);
+assert.doesNotMatch(hostile, /<img|<script|<b>|<i>m|<u>/, 'everything from the ad is escaped');
+
 assert.ok(capabilitiesOf('Example', 'Turn readers into email subscribers').includes(EMAIL));
 assert.ok(!capabilitiesOf('Example', 'Turn readers into subscribers').includes(EMAIL), 'subscribers alone is not email marketing');
 assert.ok(!capabilitiesOf('Starter kit', 'Grow your audience with our starter kit').includes(EMAIL), 'the word kit is not the Kit email tool');
