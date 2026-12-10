@@ -219,6 +219,9 @@ with patch.dict(os.environ,ENV,clear=True):
   call('history','DELETE',{'id':rid},who='other');check('Other account cannot delete saved check',rid in provider.history)
   with patch('aiscart.analyze.analyze',side_effect=RuntimeError('fake provider failure')):
    check('Failed analysis releases credit',call('analyze','POST',{**body,'requestId':str(uuid.uuid4()),'question':'Another question'})[0]==503 and provider.balances[OWNER]==8)
+  from aiscart.meta import MetaClient
+  with patch('aiscart.meta.client_from_env',return_value=MetaClient('test-key')),patch('aiscart.meta.urllib.request.urlopen',side_effect=TimeoutError('model timed out')):
+   check('A model network timeout releases the reserved pilot credit',call('analyze','POST',{**body,'requestId':str(uuid.uuid4()),'question':'Timeout question'})[0]==503 and provider.balances[OWNER]==8)
   call('history','DELETE',{'id':rid});check('Owner can delete own saved check',rid not in provider.history and provider.balances[OWNER]==8)
   # Ad checks stay free but are capped in the database, per user per hour and for everyone per day (finding 11).
   ad_body={'image':image}

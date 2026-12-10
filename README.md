@@ -66,11 +66,12 @@ limitations.
 Python 3.9 or later, no packages to install.
 
 ```
-MOCK=1 python3 server.py          # sample answers, no API key needed
-MODEL_API_KEY=LLM_... python3 server.py   # live Meta models
+SERVICE_TOKEN=local-demo-only MOCK=1 python3 server.py  # sample answers, no API key needed
+SERVICE_TOKEN='replace-with-your-token' MODEL_API_KEY=LLM_... python3 server.py   # live Meta models
 ```
 
 Then open http://localhost:8000, pick a sample checkout (or upload your own) and press **Check before I buy**.
+Enter your service token in Settings first. Public AI endpoints refuse requests with 503 when the server token is absent, including in mock mode.
 Mock mode recognizes the three sample screenshots in `eval/samples/` and answers the way the pipeline would.
 
 ## Deploy (Vercel)
@@ -81,7 +82,7 @@ Mock mode recognizes the three sample screenshots in `eval/samples/` and answers
 | Variable | Required | Meaning |
 | --- | --- | --- |
 | `MODEL_API_KEY` | Yes, for live mode | Meta Model API key (starts with `LLM_`) |
-| `SERVICE_TOKEN` | Recommended | Callers must send `Authorization: Bearer <token>`. Keeps strangers from spending your credits. |
+| `SERVICE_TOKEN` | Yes, for public AI endpoints | Callers must send `Authorization: Bearer <token>` or `X-Service-Token`. A missing/blank server token disables these endpoints with 503; a missing/wrong caller token returns 401. Pilot account routes use their existing session authentication. |
 | `MOCK` | No | `1` to serve sample answers instead of calling Meta |
 | `EXTRACT_MODEL`, `REVIEW_MODEL`, `VERDICT_MODEL` | No | Defaults: `muse-spark-1.3`, `muse-wonder-1.0`, `muse-spark-1.3` |
 | `TEMPERATURE`, `REASONING` | No | Defaults: `0` and `medium` |
@@ -90,11 +91,12 @@ Mock mode recognizes the three sample screenshots in `eval/samples/` and answers
 
 3. Deploy, then open `https://<your-app>.vercel.app/api/health`. It should say `"mode": "live"`.
 
-For a public demo that costs nothing, deploy a second project with only `MOCK=1` (no key, no token). Its page
+For a demo that costs no model money, deploy a second project with `MOCK=1` and a `SERVICE_TOKEN` (no model key). Its page
 shows a "Sample mode" banner, answers the three sample checkouts, and returns WAIT for any other screenshot.
 
 Limits to know: Vercel allows up to 300 seconds per request on the free plan (a full run took 40 to 80
 seconds in our live tests) and 4.5 MB per request. The demo page shrinks large screenshots before sending them.
+Live model calls use an 80-second socket timeout; three sequential calls leave nominal headroom inside 300 seconds. Socket timeouts are not a strict whole-request wall-clock deadline. A model timeout follows the normal failure path, including release of a pilot check's reserved credit.
 
 ## API
 
@@ -259,7 +261,7 @@ All three entries use the same browser-local **Tools you already have** inventor
 | Goal | `/api/goal` → `/api/recommend` with `?matcher=spark2`; keywords by default | Owned tool first; Spark v2 can say nothing new is needed. |
 
 Local development now serves `/api/recommend` through the same Node handler as Vercel. Install Python 3.9+ and Node 18+;
-run `MOCK=1 python3 server.py` and open `http://localhost:8000/?matcher=spark2`. No model credentials or spending required.
+run `SERVICE_TOKEN=local-demo-only MOCK=1 python3 server.py` and open `http://localhost:8000/?matcher=spark2`. Enter that token in Settings. No model credentials or spending required.
 Sample mode uses prepared answers, so arbitrary new screenshots and goals are not real-model validation.
 
 Run the connected HTTP cases and page-state checks:

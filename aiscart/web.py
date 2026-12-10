@@ -45,7 +45,7 @@ def _header(headers, name):
 def _authorized(headers):
     token = os.environ.get("SERVICE_TOKEN", "").strip()
     if not token:
-        return True
+        return False
     auth = _header(headers, "Authorization") or ""
     return auth == f"Bearer {token}" or (_header(headers, "X-Service-Token") or "") == token
 
@@ -100,6 +100,8 @@ def handle(method, path, headers, body):
         return _error(404, "not_found", f"No route for {method} {path}. Use POST /api/analyze, POST /api/goal or GET /api/health.")
     if method != "POST":
         return _error(405, "method_not_allowed", f"Use POST {path}.")
+    if not os.environ.get("SERVICE_TOKEN", "").strip():
+        return _error(503, "service_not_configured", "This service is temporarily unavailable.")
     if not _authorized(headers):
         supplied = bool((_header(headers, "Authorization") or "").strip() or
                         (_header(headers, "X-Service-Token") or "").strip())

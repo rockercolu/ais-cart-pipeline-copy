@@ -78,8 +78,8 @@ def free_port():
 def start(kind, env):
     """kind: 'local' runs server.py; 'vercel' serves api/analyze.py's handler class; 'vercel-goal' serves api/goal.py's."""
     port = free_port()
-    full = {**os.environ, "QUIET": "1", "PORT": str(port), **env}
-    for k in ("MODEL_API_KEY", "MOCK", "SERVICE_TOKEN"):
+    full = {**os.environ, "QUIET": "1", "PORT": str(port), "SERVICE_TOKEN": "s3cret", **env}
+    for k in ("MODEL_API_KEY", "MOCK"):
         if k not in env:
             full.pop(k, None)
     if kind == "local":
@@ -100,7 +100,7 @@ def start(kind, env):
 
 def req(url, method="GET", body=None, headers=None):
     data = json.dumps(body).encode() if isinstance(body, dict) else body
-    r = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", **(headers or {})})
+    r = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json", "Authorization": "Bearer s3cret", **(headers or {})})
     try:
         with urllib.request.urlopen(r, timeout=30) as resp:
             return resp.status, json.loads(resp.read() or b"{}")
@@ -254,7 +254,7 @@ try:
     procs.append(p)
     UP.update(calls=[], extract=from_label(CART_LABEL), verdict={"decision": "BUY", "headline": "Adds up to $435.46",
               "reasons": [{"text": "Total is $435.46", "fields": ["total_due_now"]}], "check_before_buying": [], "confidence": "high"})
-    s, r = req(f"{url}/api/analyze", "POST", {"image": CART})
+    s, r = req(f"{url}/api/analyze", "POST", {"image": CART}, {"Authorization": ""})
     check("vercel: no token gives 401", s == 401, r)
     s, r = req(f"{url}/api/analyze", "POST", {"image": CART}, {"Authorization": "Bearer s3cret"})
     check("vercel: right token gives 200", s == 200 and r["verdict"]["decision"] == "BUY", r)
@@ -268,7 +268,7 @@ try:
     auth = {"Authorization": "Bearer s3cret"}
     UP.update(calls=[], fail=None, goal={"goal_summary": "Turn visitors into subscribers.", "decision": "match",
               "record_ids": ["website-squarespace", "website-floot"], "question": None, "reason": "The form is on the site."})
-    s, r = req(f"{url}/api/goal", "POST", {"goal": MAILING})
+    s, r = req(f"{url}/api/goal", "POST", {"goal": MAILING}, {"Authorization": ""})
     check("goal: no token gives 401, and Meta isn't called", s == 401 and not UP["calls"], r)
     s, r = req(f"{url}/api/goal", "POST", {"goal": MAILING}, auth)
     c = UP["calls"][-1] if UP["calls"] else {}

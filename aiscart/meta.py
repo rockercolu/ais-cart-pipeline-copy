@@ -12,6 +12,9 @@ from functools import lru_cache
 from pathlib import Path
 
 DEFAULT_BASE = "https://api.meta.ai/v1"
+# Three sequential model calls leave nominal headroom inside a 300-second function.
+# This is a socket timeout, not a guarantee of the whole function's wall-clock time.
+MAX_MODEL_TIMEOUT = 80
 # Assumed list prices, USD per 1M tokens (input, output). The dashboard's Usage page has the real charges.
 PRICES = {"muse-spark-1.3": (1.25, 4.25), "muse-spark-1.1": (1.25, 4.25), "muse-wonder-1.0": (4.00, 20.00)}
 
@@ -40,7 +43,9 @@ def parse_json_content(content):
 class MetaClient:
     mode = "live"
 
-    def __init__(self, key, base=None, timeout=150):
+    def __init__(self, key, base=None, timeout=MAX_MODEL_TIMEOUT):
+        if not 0 < timeout <= MAX_MODEL_TIMEOUT:
+            raise ValueError("Model timeout must be greater than zero and at most 80 seconds")
         self.key, self.base, self.timeout = key, (base or DEFAULT_BASE).rstrip("/"), timeout
 
     def chat(self, model, system, text, image=None, schema_name=None, schema=None, temperature=None, reasoning=None, hint=None):
