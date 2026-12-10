@@ -1,25 +1,92 @@
 # Stripe sandbox end-to-end check — December 10, 2026
 
-## Verified
+Status: **passed**, using hosted Stripe Checkout, the signed-in pilot, actual test-mode Stripe events, the account history and independent database reads. No real money moved. No direct SQL balance edits or simulated webhook payloads were used.
 
-Using the signed-in pilot account and Stripe hosted Checkout, purchased the $5 / 10-check test pack with Stripe’s failed-refund test card (ending 5126). The account balance changed from 25 to 35. Its credit history showed “Bought a pack of 10 checks +10” with 35 left. The database independently confirms the order is fulfilled, amount 500 USD cents, credits 10, credits_reversed 0.
+## Account context and configuration fix
 
-Checkout session: `cs_test_a0bN28ugvPHKOCsu7bFlldt4XXaQEgQYiBrGoajxAMBLAyXkXHN93X9m6t`.
+The Stripe connector exposes `acct_1Ufi14BVJpzwDpse` (“AisCart Pilot Test”), but the pilot uses Citeshare’s original Test mode: `acct_1D8yTpBe04Ij4E2G`. The checkout was absent from the connector context. Lance completed Google authentication, allowing the owning account’s test Dashboard to be used instead.
 
-## Blocked before refund
+The owning active endpoint `we_1Ufj3rBe04Ij4E2GGDPzCrvB` was subscribed only to the two checkout events. Added the six required reversal/restoration events, preserving its existing URL, signing secret and API version (2018-09-06). Read back eight subscriptions:
 
-The Stripe connector exposes only sandbox `acct_1Ufi14BVJpzwDpse` (“AisCart Pilot Test”). Listing completed sessions there returned no sessions. Retrieving the exact checkout ID returned “No such checkout.session”. Therefore the pilot’s effective Stripe credentials and this connector are targeting different Stripe account/sandbox contexts. Do not change application keys or create refunds in the exposed sandbox to work around this.
+- checkout.session.completed
+- checkout.session.async_payment_succeeded
+- charge.refunded
+- charge.dispute.created
+- charge.dispute.closed
+- charge.refund.updated
+- refund.updated
+- refund.failed
 
-The extra 10 sandbox credits remain on the account because the test payment succeeded and no refund was submitted. No real money was charged. The failed-refund event, won-dispute cycle, and normal partial-refund cycle have NOT yet been verified end to end. Automated integration and race tests are separate evidence.
+The endpoint URL contains a deployment-protection bypass token; it is intentionally omitted here. The separate connector sandbox’s endpoint configuration was not sufficient for the actual pilot.
 
-## Resume
+## 1. Failed refund — passed
 
-Connect the sandbox that owns the checkout above (or sign in to its Stripe Dashboard). Confirm its webhook subscription includes refund.failed, refund.updated, charge.refund.updated, charge.refunded, charge.dispute.created and charge.dispute.closed. The earlier endpoint configuration was verified only in the connector’s exposed sandbox; it does not establish the owning sandbox’s configuration.
+Test card ending 5126. Bought the $5 / 10-check pack, then refunded $5 in the owning Stripe test Dashboard. Stripe first reported success and then failed the refund. The initial charge.refunded event predated the subscription fix; subsequent subscribed refund updates applied the removal and restoration automatically. No manual replay or balance repair was needed.
 
-Refund the existing test purchase; observe the initial credit removal and delayed restoration following refund.failed, including the account history. Then perform the won-dispute and normal partial-refund cases from Amir’s instructions.
+| Step | Credit change | Balance |
+| --- | ---: | ---: |
+| Starting account | — | 25 |
+| Purchase | +10 | 35 |
+| Refund applied, 2:37:47 PM EST | -10 | 25 |
+| Refund failed, 2:37:54 PM EST | +10 | 35 |
 
-For the partial-refund case, account for existing credits: this account started with 25, so two checks after a new purchase do not imply that exactly eight total credits remain. Use a test account starting with zero credits to demonstrate the requested eight-unused-credit quote without manually changing balances. Preserve real account data and do not use direct SQL balance edits as end-to-end proof.
+Database: source status `failed`, credits_reversed 0, written_off 0, held 0. UI history displayed “Your payment issue was resolved, so 10 unused credits were returned.”
 
-## Customer wording
+Session: `cs_test_a0bN28ugvPHKOCsu7bFlldt4XXaQEgQYiBrGoajxAMBLAyXkXHN93X9m6t`.
+Payment: `pi_3UlCoeBe04Ij4E2G1tnezM1L`.
+Refund: `re_3UlCoeBe04Ij4E2G1gA6Q3Wj`.
 
-The account page now translates the precise system-generated restoration note into plain language (“Your payment issue was resolved, so 4 unused credits were returned.”). Completed checks stay used; running checks explain when their credits will return. The wording stays neutral because the same ledger format covers failed refunds, won disputes, and combined cases. Zero counts are omitted. The stored audit note and financial calculations remain intact; manual adjustment notes still display with their label and are escaped.
+## 2. Won dispute — passed
+
+Test card ending 3810. Bought another $5 / 10-check pack. Stripe opened the fraud dispute. Responded through the test Dashboard with `winning_evidence` in Additional information and submitted it. Stripe subsequently displayed “Dispute won” and “You won this dispute”.
+
+| Step | Credit change | Balance |
+| --- | ---: | ---: |
+| Starting this case | — | 35 |
+| Purchase | +10 | 45 |
+| Dispute opened, 2:40:39 PM EST | -10 | 35 |
+| Dispute won, 2:41:56 PM EST | +10 | 45 |
+
+Database: source status `won`, credits_reversed 0, written_off 0, held 0. Account history explained both removal and restoration.
+
+Session: `cs_test_a0ehiSXTJKhwTppkUz9eJFGkMBfcevFGddPlQgGL0fRukRmP375M29uFeg`.
+Payment: `pi_3UlDCKBe04Ij4E2G0nDqFNzL`.
+Dispute: `du_1UlDCiBe04Ij4E2Gh4jvZRKj`.
+
+## 3. Normal partial refunds and quote — passed, with existing-balance variant
+
+Test card ending 4242. Bought another pack, then completed two real screenshot checks through the pilot with a synthetic checkout image (no private screenshot). Both usages are `completed` and each consumed one credit.
+
+Because this account already held older credits, two checks do not imply only eight credits remain refundable from the new pack: the current policy uses the account’s pooled balance. Tested two partial refunds instead of claiming a fresh-account eight-unused scenario:
+
+1. Refunded $1: exactly two credits removed.
+2. Called `pilot_refund_quote` for this session. It returned balance 51, already_reversed 2, unused_credits 8, refund_cents 400.
+3. Refunded exactly the quoted $4: exactly eight more credits removed.
+4. Called the quote again: already_reversed 10, unused_credits 0, refund_cents 0, balance 43.
+
+| Step | Credit change | Balance |
+| --- | ---: | ---: |
+| Starting this case | — | 45 |
+| Purchase | +10 | 55 |
+| First completed check | -1 | 54 |
+| Second completed check | -1 | 53 |
+| $1 partial refund | -2 | 51 |
+| Quoted $4 refund | -8 | 43 |
+
+Both refund sources are `succeeded` (100 and 400 cents). Order: credits_reversed 10, written_off 0, held 0. The two completed checks remain recorded and used. The history shows both refund deltas and both check questions. This verifies partial amounts, cumulative refunds, the remaining-credit quote, and no over-removal; it is not a fresh-zero-balance pack attribution test.
+
+Session: `cs_test_a0hdpfYPaY9IOONUd54ufiatKwxMDWSGNkfQf91Jw9i86MLOTdILNaVASp`.
+Payment: `pi_3UlDFcBe04Ij4E2G1sQM15tp`.
+Refunds: `re_3UlDFcBe04Ij4E2G1p7zcce2` ($1), `re_3UlDFcBe04Ij4E2G1n7V6cXg` ($4).
+
+## Final reconciliation
+
+25 starting + 30 purchased - 10 failed-refund removal + 10 failed-refund restoration - 10 dispute removal + 10 won-dispute restoration - 2 completed checks - 10 normal refunds = **43 sandbox credits**.
+
+The extra 20 credits from the first two packs remain because the refund failed and the dispute was won: those test purchases are still paid. The normal third pack was refunded in two parts. No real financial transactions occurred. Synthetic saved checks and the audit trail are retained as test evidence.
+
+## Customer wording and separate follow-up
+
+PR #19 deployed the plain-language account-history rendering. It omits zero counts and preserves the detailed database audit notes. Completed and running check explanations remain available when relevant.
+
+Separate model observation, outside the payment pass: the same synthetic image produced REJECT for the first price/renewal question and BUY for a second renewal-only question, although both outputs acknowledged the sandbox context. This is evidence to review for verdict consistency, not a failure of the credit/refund accounting. No model behavior was changed during this payment check.
