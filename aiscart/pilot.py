@@ -162,10 +162,23 @@ def handle(method,action,headers,raw):
             email=body.get('email','');password=body.get('password','')
             if not isinstance(email,str) or not isinstance(password,str) or '@' not in email or len(email)>254 or not 12<=len(password)<=128:
                 raise PilotError(400,'invalid_credentials','Use a valid email and a password of 12–128 characters.')
-            allowed_email(email)
+            try:allowed_email(email);invited=True
+            except PilotError as e:
+                if e.code!='invite_required':raise
+                invited=False
             path='/auth/v1/signup' if action=='signup' else '/auth/v1/token?grant_type=password'
-            data=sb(path,'POST',{'email':email.strip(),'password':password})
-            if not data.get('access_token'):return response(200,{'confirmationRequired':True,'message':'Check your email to confirm the account, then sign in.'})
+            signup_ack={'confirmationRequired':True,'message':'If signup can proceed, check your email for any confirmation request, then sign in. Use your original signup email, or ask CiteShare for help.'}
+            if not invited:
+                if action=='signup':return response(200,signup_ack)
+                raise PilotError(401,'invalid_credentials','Unable to sign in. Check your email and password, or ask CiteShare for help with pilot access.')
+            try:data=sb(path,'POST',{'email':email.strip(),'password':password})
+            except PilotError as e:
+                if e.status!=401:raise
+                if action=='signup':return response(200,signup_ack)
+                raise PilotError(401,'invalid_credentials','Unable to sign in. Check your email and password, or ask CiteShare for help with pilot access.')
+            # All signup attempts acknowledge alike; never reveal an invitation through an immediate session.
+            if action=='signup':return response(200,signup_ack)
+            if not data.get('access_token'):raise PilotError(401,'invalid_credentials','Unable to sign in. Check your email and password, or ask CiteShare for help with pilot access.')
             # GoTrue is authoritative for identity; never accept a caller-supplied user id.
             response_headers['Set-Cookie']=session_cookie(data)
             return response(200,{'signedIn':True})
