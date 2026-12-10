@@ -22,6 +22,7 @@ RPC = {  # function -> ordered (parameter, SQL cast)
     'pilot_fulfill_order': [('p_session', 'text'), ('p_user', 'uuid'), ('p_amount', 'integer'), ('p_currency', 'text')],
     'pilot_reclaim_stale': [('p_user', 'uuid')],
     'pilot_reverse_order': [('p_session', 'text'), ('p_kind', 'text'), ('p_refunded', 'integer')],
+    'pilot_reconcile_reversals': [('p_session', 'text'), ('p_sources', 'jsonb')],
 }
 ORDER_COLS = ('session_id', 'user_id', 'request_id', 'amount', 'currency', 'credits')
 
@@ -96,7 +97,7 @@ class StandIn:
                 if route.startswith('/rest/v1/rpc/') and route.rsplit('/', 1)[-1] in RPC:
                     name = route.rsplit('/', 1)[-1]
                     spec = RPC[name]
-                    args = [body[p] for p, _ in spec]
+                    args = [json.dumps(body[p]) if t=='jsonb' else body[p] for p, t in spec]
                     sql = 'select %s.%s(%s) as r' % (self.schema, name, ','.join('%s=>%%s::%s' % (p, t) for p, t in spec))
                     row = conn.execute(sql, args).fetchone()
                     conn.commit()
