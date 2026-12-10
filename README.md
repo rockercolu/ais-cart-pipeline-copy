@@ -86,7 +86,8 @@ Mock mode recognizes the three sample screenshots in `eval/samples/` and answers
 | `MOCK` | No | `1` to serve sample answers instead of calling Meta |
 | `EXTRACT_MODEL`, `REVIEW_MODEL`, `VERDICT_MODEL` | No | Defaults: `muse-spark-1.3`, `muse-wonder-1.0`, `muse-spark-1.3` |
 | `TEMPERATURE`, `REASONING` | No | Defaults: `0` and `medium` |
-| `RATE_LIMIT_PER_HOUR` | No | Requests per IP per hour, default 60. `0` turns it off. |
+| `RATE_LIMIT_PER_HOUR` | No | Shared live request ceiling across the three public AI routes per UTC clock hour, default 60. Invalid/nonpositive values use 60. Sample mode makes no model calls and is exempt. |
+| `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` | Yes, for live public AI routes | Server-only shared counter connection. Apply `migrations/20261210134524_shared_api_limit.sql` before deploying. Missing/unavailable counter returns 503 without calling the model. Never put the service-role key in frontend code. |
 | `ALLOW_ORIGIN` | No | CORS origin, default `*` |
 
 3. Deploy, then open `https://<your-app>.vercel.app/api/health`. It should say `"mode": "live"`.
