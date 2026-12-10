@@ -225,6 +225,21 @@ async function signedIn(uid, tools) {
   assert.doesNotMatch(page.element('creditHistory').innerHTML, /B private purchase/, "another account's credit history is never shown");
   assert.match(page.element('creditHistory').innerHTML, /isn’t available/);
 
+  // Restoration notes remain detailed in storage, but customers see the returned/used/running outcome.
+  page.run(`creditEvents = [
+    {kind:'adjustment',delta:4,balance_after:4,note:'Payment reversal resolved: 4 unused credits restored; 0 spent credits remain used; 0 running checks released from the reversal',created_at:'2026-12-10T10:00:00Z'},
+    {kind:'adjustment',delta:1,balance_after:1,note:'Payment reversal resolved: 1 unused credits restored; 1 spent credits remain used; 1 running checks released from the reversal',created_at:'2026-12-10T09:00:00Z'},
+    {kind:'adjustment',delta:0,balance_after:0,note:'Payment reversal resolved: 0 unused credits restored; 2 spent credits remain used; 2 running checks released from the reversal',created_at:'2026-12-10T08:00:00Z'},
+    {kind:'adjustment',delta:1,balance_after:1,note:'Manual <b>correction</b>',created_at:'2026-12-10T07:00:00Z'}
+  ]; renderCredits()`);
+  const restoredLedger = page.element('creditHistory').innerHTML;
+  assert.match(restoredLedger, /Your payment issue was resolved, so 4 unused credits were returned\./);
+  assert.match(restoredLedger, /1 unused credit was returned\. 1 completed check remains used\. 1 check is still running\. If it does not finish, its credit will be returned\./);
+  assert.match(restoredLedger, /No unused credits needed to be returned\. 2 completed checks remain used\. 2 checks are still running\./);
+  assert.doesNotMatch(restoredLedger, /reversal|0 spent|0 running/);
+  assert.match(restoredLedger, /Adjusted by CiteShare: Manual &lt;b&gt;correction&lt;\/b&gt;/);
+  assert.match(page.run('creditEvents[0].note'), /^Payment reversal resolved:/, 'the audit record stays intact');
+
   // 10. A save refused because a different account signed in elsewhere clears this account's view at once,
   //     says nothing was changed, and loads the account that is signed in now.
   page = await signedIn(B, ['Descript']);
