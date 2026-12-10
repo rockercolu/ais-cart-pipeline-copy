@@ -128,6 +128,8 @@ LuMATH findings 2 and 3. Migration `004_credit_history_refunds.sql` records ever
 
 **Policy.** A balance never goes below zero. A refund or dispute takes back the pack's credits up to what is left; anything already spent is recorded as written off. Refunds CiteShare issues cover unused credits by default. Example: a 20-credit pack, 12 used, refunded for the unused part (8/20 of the payment): 8 credits removed, balance 0, nothing written off. A later dispute of the same payment takes back the other 12 only as a write-off, since the balance is already 0.
 
+**Checks running at the time of a refund.** A running check has already reserved its credit, so a refund can't take it from the balance. The refund holds that check instead (`pilot_usage.held_by`, `pilot_orders.held`). If the check fails or is abandoned and reclaimed, its credit goes to the refund, not back to the balance. If it finishes, the credit was used and is written off on the order. Each check is held for one refund at most. A refund for only the unused credits holds nothing, so a failed check still returns the credit that was paid for.
+
 **What the account page shows.** "How your balance got here" lists every purchase, check used (with its question while the check is saved), credit returned, refund, dispute and hand adjustment, newest first, with the balance after each. Balances that existed before the migration start with one "Balance when credit history started" line.
 
 **Setup, in this order:**
@@ -146,7 +148,7 @@ LuMATH findings 2 and 3. Migration `004_credit_history_refunds.sql` records ever
 
 **Stale pages.** When a save, check or checkout is refused because the session ended or changed in another tab, both pages now clear the old account's details straight away and say nothing was changed. After a sign-out elsewhere they show the signed-out state; after a different account signs in, they load that account, with its details and history together.
 
-Tests: 18 new checks in `tests/test_pilot_sql.js` (43 total), refund and credit-history checks in `tests/test_pilot.py` (67 total), cases 9 to 11 in `tests/test_pilot_page_account.js`, case 20 in `tests/test_owned_tools_hold.js`, and the payment kit now requires refunds to reverse credits (`EXPECT_REFUND_REVERSES_CREDITS = True`) with new race cases 13c and 13d.
+Tests: 30 new checks in `tests/test_pilot_sql.js` (55 total), including checks running during a refund, refund and credit-history checks in `tests/test_pilot.py` (67 total), cases 9 to 11 in `tests/test_pilot_page_account.js`, case 20 in `tests/test_owned_tools_hold.js`, and the payment kit now requires refunds to reverse credits (`EXPECT_REFUND_REVERSES_CREDITS = True`) with new race cases 13c to 13f (13e and 13f race a full refund against a running check that fails or finishes).
 
 ## Before any paid public release
 

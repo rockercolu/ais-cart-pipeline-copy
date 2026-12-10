@@ -60,6 +60,8 @@ one pending order. User B must be unchanged in every case. Cases 1, 2, 13a and 1
 | 13ab | 13a then 13b | the pack is taken back once in total | money |
 | 13c | 10 identical refund events at once, fresh order | exactly one reversal, A 13 -> 3, all 200 | race |
 | 13d | 5 refunds and 5 disputes of one payment at once | exactly one reversal, A 13 -> 3, all 200 | race |
+| 13e | full refund racing a running check that fails, 5 rounds | balance 0, nothing held, nothing written off, history adds up | race |
+| 13f | full refund racing a running check that finishes, 5 rounds | balance 0, nothing held, 1 written off, history adds up | race |
 | 14a, 14b | header with a valid and an invalid `v1`, either order | 200 added, A 3 -> 13 | safety |
 | 15a | valid signature, body not JSON | 400 | safety |
 | 15b | valid signature, body a JSON array | 503 | safety |

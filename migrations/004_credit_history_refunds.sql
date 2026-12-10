@@ -33,6 +33,12 @@ grant all on public.pilot_credit_events to service_role;
 -- already spent (written off).
 alter table public.pilot_orders add column if not exists credits_reversed integer not null default 0 check (credits_reversed >= 0);
 alter table public.pilot_orders add column if not exists written_off integer not null default 0 check (written_off >= 0);
+-- Credits a refund or dispute is still owed from checks that were running when it arrived. Those credits were
+-- already reserved, so the refund can't take them from the balance; pilot_usage.held_by marks which checks. If a
+-- held check fails or is abandoned, its credit goes to the refund instead of back to the balance; if it finishes,
+-- the credit was used and is written off on the order.
+alter table public.pilot_orders add column if not exists held integer not null default 0 check (held >= 0);
+alter table public.pilot_usage add column if not exists held_by text references public.pilot_orders(session_id);
 
 -- Balances that existed before this migration get one opening line, so their history adds up.
 insert into public.pilot_credit_events(user_id, kind, delta, balance_after, note)
@@ -87,34 +93,73 @@ begin
  return jsonb_build_object('status','reserved_new');
 end $$;
 
+-- A held check's credit settles its refund instead of returning to the balance (see pilot_orders.held).
+create or replace function public.pilot_settle_held(p_user uuid, p_session text, p_count integer, p_used boolean) returns void
+language plpgsql security definer set search_path=public as $$
+declare balance integer;
+begin
+ update pilot_orders set held=held-p_count, written_off=written_off+case when p_used then p_count else 0 end where session_id=p_session;
+ select credits into balance from pilot_accounts where user_id=p_user;
+ insert into pilot_credit_events(user_id, kind, delta, balance_after, written_off, reference, note)
+ values (p_user, 'refund', 0, balance, case when p_used then p_count else 0 end, p_session,
+   case when p_used then
+     case when p_count=1 then 'A check that was running when its pack was refunded finished; its credit is written off'
+          else p_count||' checks that were running when their pack was refunded finished; their credits are written off' end
+   else
+     case when p_count=1 then 'A check that was running when its pack was refunded didn''t finish; its credit stays with the refund'
+          else p_count||' checks that were running when their pack was refunded didn''t finish; their credits stay with the refund' end
+   end);
+end $$;
+
 create or replace function public.pilot_release_check(p_user uuid,p_request uuid) returns void
 language plpgsql security definer set search_path=public as $$
+declare holder text;
 begin
  -- Same lock order as reservation, completion and payment fulfillment.
  perform 1 from pilot_accounts where user_id=p_user for update;
- update pilot_usage set status='released' where id=p_request and user_id=p_user and status='reserved';
+ update pilot_usage set status='released' where id=p_request and user_id=p_user and status='reserved' returning held_by into holder;
  if found then
-  perform pilot_credit_reason('check_returned', p_request::text, 'The check did not finish, so its credit was returned');
-  update pilot_accounts set credits=credits+1 where user_id=p_user;
+  if holder is not null then perform pilot_settle_held(p_user, holder, 1, false);
+  else
+   perform pilot_credit_reason('check_returned', p_request::text, 'The check did not finish, so its credit was returned');
+   update pilot_accounts set credits=credits+1 where user_id=p_user;
+  end if;
  end if;
  perform pilot_credit_reason(null, null, null);
 end $$;
 
-create or replace function public.pilot_reclaim_stale(p_user uuid) returns integer
+create or replace function public.pilot_complete_check(p_user uuid,p_request uuid,p_question text,p_result jsonb) returns void
 language plpgsql security definer set search_path=public as $$
-declare restored integer;
+declare holder text;
 begin
  perform 1 from pilot_accounts where user_id=p_user for update;
+ update pilot_usage set status='completed' where id=p_request and user_id=p_user and status='reserved' returning held_by into holder;
+ if not found then raise exception 'No active reservation'; end if;
+ insert into pilot_checks(id,user_id,question,result) values(p_request,p_user,p_question,p_result);
+ if holder is not null then perform pilot_settle_held(p_user, holder, 1, true); end if;
+end $$;
+
+create or replace function public.pilot_reclaim_stale(p_user uuid) returns integer
+language plpgsql security definer set search_path=public as $$
+declare restored integer; reclaimed integer; h record;
+begin
+ perform 1 from pilot_accounts where user_id=p_user for update;
+ create temporary table if not exists pilot_reclaimed(held_by text) on commit drop;
+ delete from pilot_reclaimed;
  with released as (
-  update pilot_usage set status='released' where user_id=p_user and status='reserved' and created_at<now()-interval '15 minutes' returning 1
- ) select count(*) into restored from released;
+  update pilot_usage set status='released' where user_id=p_user and status='reserved' and created_at<now()-interval '15 minutes' returning held_by
+ ) insert into pilot_reclaimed select held_by from released;
+ select count(*), count(*) filter (where held_by is null) into reclaimed, restored from pilot_reclaimed;
+ for h in select held_by, count(*) as n from pilot_reclaimed where held_by is not null group by held_by loop
+  perform pilot_settle_held(p_user, h.held_by, h.n::integer, false);
+ end loop;
  if restored>0 then
   perform pilot_credit_reason('check_returned', null,
     case when restored=1 then 'A check was interrupted, so its credit was returned' else restored||' checks were interrupted, so their credits were returned' end);
   update pilot_accounts set credits=credits+restored where user_id=p_user;
  end if;
  perform pilot_credit_reason(null, null, null);
- return restored;
+ return reclaimed;
 end $$;
 
 -- Fulfillment adds the pack's credits, less any already taken back by a refund that arrived first.
@@ -140,7 +185,7 @@ end $$;
 -- already spent is recorded as written off. Repeated or replayed events change nothing.
 create or replace function public.pilot_reverse_order(p_session text, p_kind text, p_refunded integer) returns jsonb
 language plpgsql security definer set search_path=public as $$
-declare owner uuid; r pilot_orders; balance integer; target integer; owed integer; removed integer; lost integer;
+declare owner uuid; r pilot_orders; balance integer; target integer; owed integer; removed integer; lost integer; kept integer; note text;
 begin
  if p_kind not in ('refund','dispute') then raise exception 'Unknown reversal kind'; end if;
  select user_id into owner from pilot_orders where session_id=p_session;
@@ -160,21 +205,27 @@ begin
   update pilot_orders set credits_reversed=target where session_id=p_session;
   return jsonb_build_object('status','reversed_before_fulfillment','credits_reversed',target);
  end if;
- removed := least(owed, coalesce(balance,0)); lost := owed - removed;
- update pilot_orders set credits_reversed=target, written_off=written_off+lost where session_id=p_session;
+ removed := least(owed, coalesce(balance,0));
+ -- What the balance can't cover may still be reserved by running checks: hold those checks for this order
+ -- (each check at most once, across all orders). Only the rest is written off now.
+ with picked as (
+  select id from pilot_usage where user_id=owner and status='reserved' and held_by is null order by created_at limit (owed-removed) for update
+ ) update pilot_usage set held_by=p_session where id in (select id from picked);
+ get diagnostics kept = row_count;
+ lost := owed - removed - kept;
+ update pilot_orders set credits_reversed=target, written_off=written_off+lost, held=held+kept where session_id=p_session;
+ note := case when p_kind='dispute' then 'Payment disputed with the bank' else 'Refund for a pack of '||r.credits||' checks' end
+   || case when kept>0 then '; '||kept||' still in running checks, held for the refund' else '' end
+   || case when lost>0 then '; '||lost||' already used, written off' else '' end;
  if removed>0 then
-  perform pilot_credit_reason(p_kind, p_session,
-    case when p_kind='dispute' then 'Payment disputed with the bank' else 'Refund for a pack of '||r.credits||' checks' end
-    || case when lost>0 then '; '||lost||' already used, written off' else '' end, lost);
+  perform pilot_credit_reason(p_kind, p_session, note, lost);
   update pilot_accounts set credits=credits-removed where user_id=owner;
   perform pilot_credit_reason(null, null, null);
  else
   insert into pilot_credit_events(user_id, kind, delta, balance_after, written_off, reference, note)
-  values (owner, p_kind, 0, coalesce(balance,0), lost, p_session,
-    case when p_kind='dispute' then 'Payment disputed with the bank' else 'Refund for a pack of '||r.credits||' checks' end
-    || '; all '||lost||' already used, written off');
+  values (owner, p_kind, 0, coalesce(balance,0), lost, p_session, note);
  end if;
- return jsonb_build_object('status','reversed','credits_removed',removed,'written_off',lost);
+ return jsonb_build_object('status','reversed','credits_removed',removed,'held',kept,'written_off',lost);
 end $$;
 
 -- For refunds CiteShare issues: how many of an order's credits are unused, and the matching refund in cents.
@@ -219,11 +270,12 @@ language sql stable security definer set search_path=public as $$
 $$;
 
 revoke all on function public.pilot_credit_reason(text,text,text,integer), public.pilot_record_credit_change(),
+ public.pilot_settle_held(uuid,text,integer,boolean), public.pilot_complete_check(uuid,uuid,text,jsonb),
  public.pilot_reverse_order(text,text,integer), public.pilot_refund_quote(text), public.pilot_adjust_credits(uuid,integer,text),
  public.pilot_credit_history(uuid,integer), public.pilot_reserve_check(uuid,uuid,text), public.pilot_release_check(uuid,uuid),
  public.pilot_reclaim_stale(uuid), public.pilot_fulfill_order(text,uuid,integer,text) from public, anon, authenticated;
 grant execute on function public.pilot_reverse_order(text,text,integer), public.pilot_refund_quote(text), public.pilot_adjust_credits(uuid,integer,text),
  public.pilot_credit_history(uuid,integer), public.pilot_reserve_check(uuid,uuid,text), public.pilot_release_check(uuid,uuid),
- public.pilot_reclaim_stale(uuid), public.pilot_fulfill_order(text,uuid,integer,text) to service_role;
+ public.pilot_reclaim_stale(uuid), public.pilot_fulfill_order(text,uuid,integer,text), public.pilot_complete_check(uuid,uuid,text,jsonb) to service_role;
 
 commit;

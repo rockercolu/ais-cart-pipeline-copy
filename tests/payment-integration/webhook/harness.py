@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import os
+import random
 import sys
 import threading
 import time
@@ -497,6 +498,74 @@ def run_cases():
         label = '10 identical refund events at once' if case == '13c' else '5 refunds and 5 disputes of one payment at once'
         report('FAIL' if probs else 'PASS', case, '%s: credits A %s -> %s, %d reversal' % (label, before['credits_a'], after['credits_a'], reversed_n),
                '; '.join(probs))
+
+    # 13e/13f: a check is running when its pack is fully refunded (Zero's edge case). Five refund events and the
+    # check failing (13e) or finishing (13f), in fresh rounds: refunds first, check first, then three races with the
+    # check delayed at random (the direct database call is otherwise always faster than the webhook path). A starts
+    # at 0, so in any order the pack must end fully taken back: balance 0, nothing held, and in 13f exactly the one
+    # used credit written off.
+    for case, outcome in (('13e', 'fails'), ('13f', 'finishes')):
+        probs, finals = [], []
+        for mode in ('refunds first', 'check first', 'race', 'race', 'race'):
+            fx = fixture(credits_a=0)
+            raw = event('checkout.session.completed', fx['sa'])
+            deliver(fx, raw, header(raw))
+            pi = 'pi_test_held_' + fx['sa'][-8:]
+            C.fs.sessions[fx['sa']]['payment_intent'] = pi
+            ch = {'id': 'ch_' + pi, 'object': 'charge', 'amount': 500, 'amount_refunded': 500, 'currency': 'usd', 'payment_intent': pi, 'livemode': False}
+            C.fs.objects[ch['id']] = ch
+            req = str(uuid.uuid4())
+            with psycopg.connect(PG_DSN, autocommit=True) as c:
+                c.execute('select pilot_reserve_check(%s,%s,%s)', (fx['A'], req, 'f' * 64))
+            raws = [event('charge.refunded', None, obj=ch) for _ in range(5)]
+            errs = []
+            barrier = threading.Barrier(len(raws) + 1) if mode == 'race' else None
+
+            def refund(i):
+                if barrier:
+                    barrier.wait()
+                try:
+                    code, _, _ = pilot.handle('POST', 'webhook', {'Stripe-Signature': header(raws[i])}, raws[i])
+                    if code != 200:
+                        errs.append('HTTP %s' % code)
+                except BaseException as e:
+                    errs.append('%s: %s' % (type(e).__name__, e))
+
+            def settle():
+                if barrier:
+                    barrier.wait()
+                    time.sleep(random.uniform(0, 0.08))
+                try:
+                    with psycopg.connect(PG_DSN, autocommit=True) as c:
+                        if outcome == 'fails':
+                            c.execute('select pilot_release_check(%s,%s)', (fx['A'], req))
+                        else:
+                            c.execute("select pilot_complete_check(%s,%s,'q','{}'::jsonb)", (fx['A'], req))
+                except BaseException as e:
+                    errs.append('%s: %s' % (type(e).__name__, e))
+            refunds = [threading.Thread(target=refund, args=(i,)) for i in range(len(raws))]
+            checker = threading.Thread(target=settle)
+            order = {'refunds first': [refunds, [checker]], 'check first': [[checker], refunds], 'race': [refunds + [checker]]}[mode]
+            for group in order:
+                for t in group:
+                    t.start()
+                for t in group:
+                    t.join()
+            credits_a = snap(fx)['credits_a']
+            held, wo = dbq('select held, written_off from pilot_orders where session_id=%s', (fx['sa'],))[0]
+            adds = dbq('select coalesce(sum(delta),0) from pilot_credit_events where user_id=%s', (fx['A'],))[0][0]
+            finals.append('%s: %s' % (mode, credits_a))
+            probs += errs
+            if credits_a != 0:
+                probs.append('balance %s after a full refund (expected 0)' % credits_a)
+            if held != 0:
+                probs.append('%s credits still held after the check settled' % held)
+            if wo != (1 if outcome == 'finishes' else 0):
+                probs.append('written off %s (expected %s)' % (wo, 1 if outcome == 'finishes' else 0))
+            if adds != credits_a:
+                probs.append('history adds up to %s, balance is %s' % (adds, credits_a))
+        report('FAIL' if probs else 'PASS', case,
+               'full refund racing a running check that %s, 5 rounds: final balances %s' % (outcome, finals), '; '.join(sorted(set(probs))))
 
     t = int(time.time())
     fx = fixture()
