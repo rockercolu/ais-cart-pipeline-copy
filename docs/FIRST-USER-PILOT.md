@@ -144,7 +144,13 @@ LuMATH findings 2 and 3. Migration `004_credit_history_refunds.sql` records ever
 
 **How the webhook decides.** It trusts only Stripe's own charge or dispute, finds the pilot checkout session for that payment, and passes the total refunded so far. Replays, duplicates, a refund racing a dispute, and a refund that arrives before the payment is fulfilled all take the pack back once. Refunds of payments that weren't pilot checkouts (the CiteShare sandbox is shared) are acknowledged and ignored.
 
-**Not handled yet.** Two rare cases don't restore credits automatically: a dispute CiteShare later wins, and a refund that fails at the bank after the credits were removed (Stripe's `charge.refund.updated` with status `failed`). In both, add the credits back with `pilot_adjust_credits` and a reason.
+**Automatic restoration.** Apply `20261210134932_payment_restoration.sql` and enable `charge.dispute.closed`, `refund.updated`, `refund.failed` and `charge.refund.updated` on the existing sandbox webhook, preserving its existing events. The handler retrieves the current charge and complete lists of its refunds and disputes; event bodies are only identifiers. Failed/canceled refunds and won/closed-warning disputes stop withholding credits. Separate active refunds or disputes still withhold their share.
+
+Restoration returns only credits previously removed from the balance. Spent credits remain spent; running checks are detached from the reversal and return a credit only if they later fail. Replays do not restore twice. Source states progress toward a terminal result and stale snapshots cannot regress them. All changes use the existing account/order locks and credit history. The snapshot lists are bounded to ten 100-item pages per source type; incomplete/provider-failed reads change no credits and are retried through Stripe delivery.
+
+Do not also restore these credits manually after an automatic restoration. Manual adjustments remain for exceptional contradictory terminal states, changed source identities/amounts, or operator investigation. Existing manual adjustments are not inferred or undone. Before rollout, reconcile any previously hand-restored reversals; at rollout inspection this pilot had no reversed orders. A later bank decision overturning a terminal result needs manual review rather than an automatic second transition.
+
+Stripe API references: https://docs.stripe.com/api/events/types , https://docs.stripe.com/api/refunds/list , https://docs.stripe.com/api/disputes/list . All pilot payments remain sandbox-only.
 
 **Running the migration.** It briefly locks account balances while it records opening balances and turns on history, so no change lands unrecorded in between. Run it at a quiet moment; it takes well under a second on the pilot's data.
 

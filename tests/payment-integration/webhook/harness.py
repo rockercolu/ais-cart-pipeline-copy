@@ -123,6 +123,13 @@ class FakeStripe:
                 'client_reference_id': body['client_reference_id']}
             return copy.deepcopy(self.sessions[sid])
         route, _, query = path.partition('?')
+        if route in ('/refunds','/disputes'):
+            charge_id=urllib.parse.parse_qs(query).get('charge',[''])[0]
+            if route=='/refunds':
+                charge=self.objects[charge_id]
+                rows=[{'id':'re_'+charge_id,'charge':charge_id,'amount':charge['amount_refunded'],'currency':charge['currency'],'status':'succeeded'}] if charge.get('amount_refunded') else []
+            else:rows=[copy.deepcopy(v) for v in self.objects.values() if v.get('object')=='dispute' and v.get('charge')==charge_id]
+            return {'data':rows,'has_more':False}
         if route == '/checkout/sessions':
             pi = urllib.parse.parse_qs(query).get('payment_intent', [''])[0]
             self.gets.append('sessions for ' + pi)
@@ -466,7 +473,7 @@ def run_cases():
         pi = 'pi_test_race_' + fx['sa'][-8:]
         C.fs.sessions[fx['sa']]['payment_intent'] = pi
         ch = {'id': 'ch_' + pi, 'object': 'charge', 'amount': 500, 'amount_refunded': 500, 'currency': 'usd', 'payment_intent': pi, 'livemode': False}
-        dp = {'id': 'dp_' + pi, 'object': 'dispute', 'amount': 500, 'currency': 'usd', 'charge': ch['id'], 'payment_intent': pi, 'livemode': False}
+        dp = {'id': 'dp_' + pi, 'object': 'dispute', 'amount': 500, 'currency': 'usd', 'charge': ch['id'], 'payment_intent': pi, 'livemode': False,'status':'needs_response'}
         C.fs.objects[ch['id']], C.fs.objects[dp['id']] = ch, dp
         raws = [event(k, None, obj=ch if k == 'charge.refunded' else dp) for k in kinds]
         before = snap(fx)
