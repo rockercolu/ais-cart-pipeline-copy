@@ -131,11 +131,30 @@ $('checkout').onclick=async()=>{
  catch(error){message(error.message);showAccount();}
 };
 $('refresh').onclick=async()=>{const b=$('refresh');b.disabled=true;b.textContent='Refreshing…';try{await refresh();$('refreshStatus').textContent=account?'Updated '+new Date().toLocaleTimeString()+' · '+account.credits+' sandbox credits available.':'';}finally{b.disabled=false;b.textContent='Refresh account';}};
+// Summarize checked evidence only; never infer totals or billing terms in the browser.
+function readableFact(field){return field&&['observed','inferred'].includes(field.status)&&field.value!=null&&String(field.value).trim()?String(field.value):'';}
+function checkoutSummary(result){
+ const facts=result.facts||{}, rows=[];
+ for(const item of facts.line_items||[]){
+  const name=readableFact(item.name),price=readableFact(item.line_total),term=readableFact(item.term);
+  if(price||term)rows.push(`<li>${esc(name||'Offer')}: ${esc(price||'Price not shown')}${term?' — '+esc(term):''}${[item.line_total,item.term].some(f=>f?.status==='inferred')?' (inferred)':''}</li>`);
+ }
+ const known=rows.length?`<section><h3>What we could read</h3><ul>${rows.join('')}</ul><p class="hint">These are displayed offer prices and terms, not a confirmed checkout total.</p></section>`:'';
+ if(result.verdict?.decision!=='WAIT')return known;
+ const next=[];
+ if(!(facts.line_items||[]).some(item=>readableFact(item.line_total)))next.push('Capture the price and billing terms together in one photo.');
+ if(!readableFact(facts.total_due_now))next.push('Show the final checkout total, including any taxes and fees.');
+ const recurring=(facts.uncertainty_flags||[]).includes('renewal_price_not_shown')||(facts.line_items||[]).some(item=>/\b(month|year|annual|subscription|renew)/i.test(readableFact(item.term)))||!!readableFact(facts.trial_terms);
+ if(recurring&&!readableFact(facts.renewal_terms))next.push('For a subscription, show the renewal price and billing frequency. For a one-time purchase, show that it does not renew.');
+ if((facts.uncertainty_flags||[]).includes('text_cut_off'))next.push('Include the full terms in the frame. If text is washed out, retake the photo with less glare and check that the small print is readable.');
+ if(!next.length)next.push('Show the terms flagged below, or verify them with the seller before paying.');
+ return known+`<section><h3>What to show next</h3><ul>${next.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></section>`;
+}
 function render(result){
  const run=++renderRun;
  const v=result.verdict;
  $('answer').innerHTML=`<p class="decision">${esc({TRIAL:'TEST',REJECT:"DON’T BUY"}[v.decision]||v.decision)}</p><h2>${esc(v.headline)}</h2><p><strong>Due today:</strong> ${esc(result.facts?.total_due_now?.value||'Not shown')}</p>
- <ul>${(v.check_before_buying||[]).map(x=>`<li>${esc(x)}</li>`).join('')}</ul><div id="ownedOptions"></div><details><summary>View evidence</summary><pre id="facts"></pre></details>`;
+ ${checkoutSummary(result)}<ul>${(v.check_before_buying||[]).map(x=>`<li>${esc(x)}</li>`).join('')}</ul><div id="ownedOptions"></div><details><summary>View evidence</summary><pre id="facts"></pre></details>`;
  $('facts').textContent=JSON.stringify({facts:result.facts,checks:result.checks,verdict_checks:result.verdict_checks},null,2);
  fetch('/api/recommend',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pipeline:result,ownedTools:inventory})}).then(r=>r.json()).then(data=>{
   const box=$('ownedOptions');if(!box||run!==renderRun)return;
