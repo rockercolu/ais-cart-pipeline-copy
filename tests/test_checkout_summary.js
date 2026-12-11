@@ -37,4 +37,14 @@ assert.equal(vm.runInContext("purchaseInstruction('Ask the seller about the disc
 context.result={...full,facts:{...full.facts,renewal_terms:f('billed annually')},checks:{math:[{check:'renewal price stated for a recurring or multi-year charge',ok:false}]}};
 assert.match(vm.runInContext('checkoutSummary(result)',context),/show the renewal price/,'known cadence without a renewal amount still needs renewal-price guidance');
 
+// A BUY held back by the extraction's own flags gets specific retake guidance, not the generic fallback.
+const flagCheck=vm.runInContext('FLAG_CHECK',context);
+assert.equal(flagCheck,require('node:child_process').execFileSync('python3',['-c','from aiscart.verdict import FLAG_CHECK;print(FLAG_CHECK,end="")']).toString(),'page and server name the flag check the same way');
+context.result={...full,facts:{...full.facts,total_due_now:f('$480'),renewal_terms:f('Renews automatically at the then-current rate'),uncertainty_flags:['renewal_price_not_shown']},verdict_checks:[{check:flagCheck,ok:false,detail:'flagged: renewal_price_not_shown'}]};
+html=vm.runInContext('checkoutSummary(result)',context);
+assert.match(html,/show the renewal price/,'flagged renewal price asks for the renewal amount even when renewal text exists');
+assert.doesNotMatch(html,/Show the terms flagged below/);
+context.result={...full,facts:{...full.facts,total_due_now:f('$480'),uncertainty_flags:['totals_do_not_add_up']},verdict_checks:[{check:flagCheck,ok:false,detail:'flagged: totals_do_not_add_up'}]};
+assert.match(vm.runInContext('checkoutSummary(result)',context),/added up/,'flagged totals ask for the full breakdown');
+
 console.log('Checkout summary: readable evidence, missing-price guidance, escaping and credit policy passed');
