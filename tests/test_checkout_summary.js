@@ -31,4 +31,10 @@ const page=fs.readFileSync('pilot.html','utf8');
 assert.match(page,/including WAIT/);
 assert.match(page,/aria-describedby="checkCreditPolicy"/);
 assert.match(page,/A new photo uses another credit/);
+
+assert.equal(vm.runInContext("purchaseInstruction('total_due_now')",context),'Show the final checkout total, including any taxes and fees.');
+assert.equal(vm.runInContext("purchaseInstruction('Ask the seller about the discount')",context),'Ask the seller about the discount');
+context.result={...full,facts:{...full.facts,renewal_terms:f('billed annually')},checks:{math:[{check:'renewal price stated for a recurring or multi-year charge',ok:false}]}};
+assert.match(vm.runInContext('checkoutSummary(result)',context),/show the renewal price/,'known cadence without a renewal amount still needs renewal-price guidance');
+
 console.log('Checkout summary: readable evidence, missing-price guidance, escaping and credit policy passed');

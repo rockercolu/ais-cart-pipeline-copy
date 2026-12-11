@@ -133,6 +133,10 @@ $('checkout').onclick=async()=>{
 $('refresh').onclick=async()=>{const b=$('refresh');b.disabled=true;b.textContent='Refreshing…';try{await refresh();$('refreshStatus').textContent=account?'Updated '+new Date().toLocaleTimeString()+' · '+account.credits+' sandbox credits available.':'';}finally{b.disabled=false;b.textContent='Refresh account';}};
 // Summarize checked evidence only; never infer totals or billing terms in the browser.
 function readableFact(field){return field&&['observed','inferred'].includes(field.status)&&field.value!=null&&String(field.value).trim()?String(field.value):'';}
+function purchaseInstruction(text){
+ const instructions={total_due_now:'Show the final checkout total, including any taxes and fees.',renewal_terms:'Confirm the renewal price and billing frequency.',subtotal:'Confirm the subtotal before taxes and fees.',tax:'Confirm the tax amount.',discounts:'Confirm which discounts apply.',cancellation_terms:'Confirm how and when you can cancel.',trial_terms:'Confirm the trial length and when payment starts.',currency:'Confirm the currency you will be charged in.'};
+ return instructions[String(text).trim()]||text;
+}
 function checkoutSummary(result){
  const facts=result.facts||{}, rows=[];
  for(const item of facts.line_items||[]){
@@ -145,7 +149,8 @@ function checkoutSummary(result){
  if(!(facts.line_items||[]).some(item=>readableFact(item.line_total)))next.push('Capture the price and billing terms together in one photo.');
  if(!readableFact(facts.total_due_now))next.push('Show the final checkout total, including any taxes and fees.');
  const recurring=(facts.uncertainty_flags||[]).includes('renewal_price_not_shown')||(facts.line_items||[]).some(item=>/\b(month|year|annual|subscription|renew)/i.test(readableFact(item.term)))||!!readableFact(facts.trial_terms);
- if(recurring&&!readableFact(facts.renewal_terms))next.push('For a subscription, show the renewal price and billing frequency. For a one-time purchase, show that it does not renew.');
+ const renewalFailed=(result.checks?.math||[]).some(c=>!c.ok&&c.check==='renewal price stated for a recurring or multi-year charge');
+ if(recurring&&(!readableFact(facts.renewal_terms)||renewalFailed))next.push('For a subscription, show the renewal price and billing frequency. For a one-time purchase, show that it does not renew.');
  if((facts.uncertainty_flags||[]).includes('text_cut_off'))next.push('Include the full terms in the frame. If text is washed out, retake the photo with less glare and check that the small print is readable.');
  if(!next.length)next.push('Show the terms flagged below, or verify them with the seller before paying.');
  return known+`<section><h3>What to show next</h3><ul>${next.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></section>`;
@@ -154,7 +159,7 @@ function render(result){
  const run=++renderRun;
  const v=result.verdict;
  $('answer').innerHTML=`<p class="decision">${esc({TRIAL:'TEST',REJECT:"DON’T BUY"}[v.decision]||v.decision)}</p><h2>${esc(v.headline)}</h2><p><strong>Due today:</strong> ${esc(result.facts?.total_due_now?.value||'Not shown')}</p>
- ${checkoutSummary(result)}<ul>${(v.check_before_buying||[]).map(x=>`<li>${esc(x)}</li>`).join('')}</ul><div id="ownedOptions"></div><details><summary>View evidence</summary><pre id="facts"></pre></details>`;
+ ${checkoutSummary(result)}<ul>${(v.check_before_buying||[]).map(x=>`<li>${esc(purchaseInstruction(x))}</li>`).join('')}</ul><div id="ownedOptions"></div><details><summary>View evidence</summary><pre id="facts"></pre></details>`;
  $('facts').textContent=JSON.stringify({facts:result.facts,checks:result.checks,verdict_checks:result.verdict_checks},null,2);
  fetch('/api/recommend',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pipeline:result,ownedTools:inventory})}).then(r=>r.json()).then(data=>{
   const box=$('ownedOptions');if(!box||run!==renderRun)return;

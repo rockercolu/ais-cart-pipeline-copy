@@ -23,4 +23,12 @@ The existing pilot, hardening, public-limit, payment-restoration, service, journ
 
 Freeze one checkout screen and take a direct reference screenshot. Vary angle alone at fixed brightness and distance; then brightness alone at a fixed angle. Record the condition with each image. Include a difficult case where the headline price remains readable but annual-billing text is washed out. Do not obscure a privacy/recording indicator. Run each image independently with the same question; compare extracted fields and evidence against the reference, not verdict alone. Missing decisive terms must remain unknown and must not be turned into approval.
 
-Real-model reruns of the revised prompt and visual review of the deployed UI remain pending. After reviewing these capture results, run the grocery circular/shelf-tag experiment before the proposed Fordham Road storefront study. No external live-camera integration or public subscription allowances are introduced here.
+Real-model reruns and deployed visual review were pending at preparation; their completed results are recorded below. After reviewing these capture results, run the grocery circular/shelf-tag experiment before the proposed Fordham Road storefront study. No external live-camera integration or public subscription allowances are introduced here.
+
+## Deployed verification
+
+PR #21 was merged into the private pilot at commit 91c592ed6c14d570bf4bc57434f1e450b1583d59. Vercel deployment dpl_HtRPvmoBHCxZfKDJf5ZGKfzTFWTy reported READY. The signed-in page displayed the new credit policy and the saved full-photo result displayed both prices and annual terms outside the evidence panel; the layout was visually inspected.
+
+Three new real-model runs used the same images and original question. Direct reference and full glasses photo again extracted $40 and $240, billed annually, and returned WAIT; the cropped photo returned WAIT without a price. Results were saved; sandbox balance moved from 40 to 37. Repeat-submission confirmation appeared before each new charged run. No real payment was made. These reruns test the revised prompt on these three inputs, not the broader question-consistency hypothesis or partially washed-out terms.
+
+The full-photo rerun exposed a model checklist containing bare field names. A UI follow-up translates those exact identifiers into shopper instructions and also requests a renewal amount when the code check rejects a cadence-only renewal field. The underlying evidence is preserved. No extra model call is needed to reopen a saved result with the revised wording.
