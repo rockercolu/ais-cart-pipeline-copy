@@ -22,7 +22,7 @@ sample checkouts with prepared results and never calls Meta's models. The live p
 | 1. Extract | Muse Spark 1.3 | Reads every field from the screenshot: items, prices, totals, discounts, tax, renewal, trial and cancellation terms. Each field is observed, inferred or unknown, with evidence. |
 | 2. Check | Plain code | Checks the math (items add up to the subtotal; subtotal minus discount plus tax equals the total; a renewal price is stated for recurring or multi-year charges) and picks fields worth a second look. |
 | 3. Review | Muse Wonder 1.0 | Re-reads **only the flagged fields** against the screenshot. Skipped when nothing is flagged, so clean checkouts cost one fewer call. |
-| 4. Verdict | Muse Spark 1.3, then code | Decides BUY / TRIAL / WAIT / REJECT from the checked facts only. The verdict model never sees the screenshot. The verdict can only cite this checkout's real field paths (they're listed in its prompt and enforced in its schema), and obvious variants such as `trial_terms.value` are read as the real field and recorded in `citations_normalized`. Code then checks the verdict: every cited field must exist, every dollar amount must come from the facts or simple arithmetic on them, and there's no BUY or TRIAL while a code check fails. **If any check fails, the verdict is held back and shown as WAIT**, so a failed check can never reach a user as an approval. The model's original answer is kept in `model_*` fields for the record. |
+| 4. Verdict | Muse Spark 1.3, then code | Decides BUY / TRIAL / WAIT / REJECT from the checked facts only. The verdict model never sees the screenshot. The verdict can only cite this checkout's real field paths (they're listed in its prompt and enforced in its schema), and obvious variants such as `trial_terms.value` are read as the real field and recorded in `citations_normalized`. Code then checks the verdict: every cited field must exist, every dollar amount must come from the facts or simple arithmetic on them, and there's no BUY or TRIAL while a code check fails, without a checkout total, or while the extraction itself flags a missing renewal price or totals that don't add up. The extraction and review never see the founder's question; it reaches only the verdict, which always judges the whole purchase. **If any check fails, the verdict is held back and shown as WAIT**, so a failed check can never reach a user as an approval. The model's original answer is kept in `model_*` fields for the record. |
 
 Why this design: in our tests both models read clean checkouts correctly, and the code checks alone caught a
 checkout whose total didn't add up and a model that listed the same item twice. So the cheap check runs every time,
@@ -151,7 +151,7 @@ Response, shortened (the numbers are examples, not measurements):
   "calls": [{"step": "extract", "model": "muse-spark-1.3", "latency_s": 14.0, "input_tokens": 3500, "output_tokens": 600, "est_cost_usd": 0.0069}],
   "total_latency_s": 31.2,
   "total_est_cost_usd": 0.021,
-  "versions": {"extract_prompt": "d33cd6c8", "review_prompt": "4c693e1f", "verdict_prompt": "0a3a360f"}
+  "versions": {"extract_prompt": "d33cd6c8", "review_prompt": "4c693e1f", "verdict_prompt": "45487edc"}
 }
 ```
 
@@ -219,7 +219,7 @@ side if you can, so the service token isn't visible in the browser.
 | `api/` | Vercel functions (`/api/analyze`, `/api/goal`, `/api/health`, `/api/recommend`) |
 | `server.py`, `index.html` | Local server and the demo page |
 | `tests/test_service.py` | End-to-end tests against a fake Meta API: live path, mock mode, guardrails and hold-back, auth, errors, Vercel function |
-| `eval/` | The evaluation kit: sample checkouts with answer keys, scoring, the live test runner (`live_run.py`), the pipeline experiment and our Oct 30 playground results |
+| `eval/` | The evaluation kit: sample checkouts with answer keys, scoring, the live test runner (`live_run.py`), the same-screenshot, different-question rerun (`question_rerun.py`), the pipeline experiment and our Oct 30 playground results |
 
 ## Tests
 

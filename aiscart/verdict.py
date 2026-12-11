@@ -17,7 +17,7 @@ VERDICT_SYSTEM = """You advise a founder who is about to complete a purchase. Yo
 checkout screenshot (each one observed, inferred or unknown, with evidence), the results of math checks on those
 facts, and the founder's question. Decide one of:
 
-- BUY: the facts are complete enough and the purchase fits the question.
+- BUY: the facts are complete enough and the whole purchase is sound for the founder's goal.
 - TRIAL: a free or low-cost trial lets them test first. Say what to check before it converts to paid.
 - WAIT: something that matters is unknown or unclear, such as a renewal price, cut-off terms or totals that don't
   add up. Say exactly what to check.
@@ -33,6 +33,7 @@ Rules:
   renewal_terms, line_items[0].line_total).
 - Never state a price, saving or date that isn't in the facts. If you compute an amount, show the arithmetic.
 - If a math check failed, say so in a reason.
+- If the facts show a test, sandbox or sample checkout, say so in a reason whatever the question, and judge the terms as shown.
 Return only JSON that matches the schema."""
 
 VERDICT_SCHEMA = {
@@ -162,6 +163,12 @@ def validate_verdict(v, facts, math):
                     "detail": "checkout total present" if has_total else "total_due_now is unknown or empty"})
         out.append({"check": "no BUY or TRIAL while a code check fails", "ok": not failed,
                     "detail": "all code checks passed" if not failed else "failed: " + "; ".join(failed)})
+        # The extraction's own flags, when the fact behind them is still missing. Facts only, never the question.
+        flags = set(facts.get("uncertainty_flags") or [])
+        open_flags = sorted(f for f in flags if f == "totals_do_not_add_up" or
+                            (f == "renewal_price_not_shown" and money(facts.get("renewal_terms")) is None))
+        out.append({"check": FLAG_CHECK, "ok": not open_flags,
+                    "detail": "no open flags" if not open_flags else "flagged: " + ", ".join(open_flags)})
     return out
 
 
@@ -193,6 +200,7 @@ def finalize(v, checks):
 
 TOTAL_CHECK = "no BUY or TRIAL without a checkout total"
 APPROVAL_CHECK = "no BUY or TRIAL while a code check fails"
+FLAG_CHECK = "no BUY or TRIAL while the checkout is flagged for a missing renewal price or totals that don't add up"
 PLAIN = {
     TOTAL_CHECK: "The amount due at checkout is missing. Show the final total before deciding whether to pay.",
     "decision is one of BUY, TRIAL, WAIT, REJECT": "The recommendation wasn't a valid decision.",
@@ -200,5 +208,7 @@ PLAIN = {
     "every reason cites at least one field": "Part of the recommendation wasn't tied to anything in the checkout.",
     "every dollar amount comes from the facts": "The recommendation mentioned an amount that isn't in the checkout.",
     APPROVAL_CHECK: "The checkout's numbers don't add up, or a key price is missing.",
+    FLAG_CHECK: "The checkout doesn't show the renewal price, or its totals don't add up.",
 }
-FIELDS_FOR = {TOTAL_CHECK: ["total_due_now"], APPROVAL_CHECK: ["subtotal", "discounts", "tax", "total_due_now", "renewal_terms"]}
+FIELDS_FOR = {TOTAL_CHECK: ["total_due_now"], APPROVAL_CHECK: ["subtotal", "discounts", "tax", "total_due_now", "renewal_terms"],
+              FLAG_CHECK: ["renewal_terms", "subtotal", "total_due_now"]}

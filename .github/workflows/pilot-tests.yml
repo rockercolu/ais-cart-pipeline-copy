@@ -27,6 +27,7 @@ jobs:
       - run: python tests/test_pilot.py
       - run: python tests/test_hardening.py
       - run: python tests/test_question_consistency.py
+      - run: python tests/test_question_review.py
       - run: node tests/test_checkout_summary.js
       - run: python tests/test_public_limit.py
       - run: python tests/test_payment_restoration.py
