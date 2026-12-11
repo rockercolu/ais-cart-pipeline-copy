@@ -8,7 +8,7 @@ import itertools
 import json
 import re
 
-from .checks import WITH_SYMBOL
+from .checks import WITH_SYMBOL, money
 from .schema import ITEM_FIELDS, TOP_FIELDS
 
 DECISIONS = ["BUY", "TRIAL", "WAIT", "REJECT"]
@@ -25,6 +25,10 @@ facts, and the founder's question. Decide one of:
 
 Rules:
 - Use only the facts given. Unknown fields are risks, not zeros.
+- The question sets the shopper's goal, not the evidence standard. A narrow question about renewal or price
+  must not turn missing purchase totals or failed math into BUY or TRIAL. Answer the narrow question in your
+  explanation while keeping purchase approval separate. Different goals can justify different decisions only
+  when supported by the same verified facts; do not invent evidence to fit a question.
 - Every reason lists the field paths it relies on, exactly as they appear in the facts (for example total_due_now,
   renewal_terms, line_items[0].line_total).
 - Never state a price, saving or date that isn't in the facts. If you compute an amount, show the arithmetic.
@@ -152,6 +156,10 @@ def validate_verdict(v, facts, math):
 
     failed = [c["check"] for c in math if not c["ok"]]
     if v["decision"] in APPROVALS:
+        total = facts.get("total_due_now") or {}
+        has_total = total.get("status") in ("observed", "inferred") and money(total) is not None
+        out.append({"check": TOTAL_CHECK, "ok": has_total,
+                    "detail": "checkout total present" if has_total else "total_due_now is unknown or empty"})
         out.append({"check": "no BUY or TRIAL while a code check fails", "ok": not failed,
                     "detail": "all code checks passed" if not failed else "failed: " + "; ".join(failed)})
     return out
@@ -183,12 +191,14 @@ def finalize(v, checks):
     return out
 
 
+TOTAL_CHECK = "no BUY or TRIAL without a checkout total"
 APPROVAL_CHECK = "no BUY or TRIAL while a code check fails"
 PLAIN = {
+    TOTAL_CHECK: "The amount due at checkout is missing. Show the final total before deciding whether to pay.",
     "decision is one of BUY, TRIAL, WAIT, REJECT": "The recommendation wasn't a valid decision.",
     "every cited field exists": "The recommendation relied on information that isn't in the checkout.",
     "every reason cites at least one field": "Part of the recommendation wasn't tied to anything in the checkout.",
     "every dollar amount comes from the facts": "The recommendation mentioned an amount that isn't in the checkout.",
     APPROVAL_CHECK: "The checkout's numbers don't add up, or a key price is missing.",
 }
-FIELDS_FOR = {APPROVAL_CHECK: ["subtotal", "discounts", "tax", "total_due_now", "renewal_terms"]}
+FIELDS_FOR = {TOTAL_CHECK: ["total_due_now"], APPROVAL_CHECK: ["subtotal", "discounts", "tax", "total_due_now", "renewal_terms"]}
