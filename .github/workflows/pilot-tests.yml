@@ -26,6 +26,8 @@ jobs:
           node-version: '22'
       - run: python tests/test_pilot.py
       - run: python tests/test_hardening.py
+      - run: python tests/test_question_consistency.py
+      - run: node tests/test_checkout_summary.js
       - run: python tests/test_public_limit.py
       - run: python tests/test_payment_restoration.py
       - run: python tests/test_service.py
