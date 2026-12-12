@@ -37,6 +37,7 @@ function openPage({origin = PILOT, search = '', hash = ''} = {}) {
     fetch: (url, options) => {
       const action = new URL(url, 'http://x').searchParams.get('action');
       // Credit history is optional detail; unless a test holds it, it answers "unavailable" at once.
+      if (action === 'journal_list') return Promise.resolve(reply(200, {journals: []}));
       if (action === 'credits' && !page.holdCredits) return Promise.resolve({ok: false, status: 503, json: async () => ({error: {code: 'pilot_unavailable', message: 'x'}})});
       return new Promise(resolve => page.requests.push({
         action, method: (options && options.method) || 'GET',

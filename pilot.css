@@ -8,3 +8,25 @@
 .dropzone input[type=file]{background:white}
 .dropzone .hint{margin-bottom:0}
 .ledger{list-style:none;padding:0;margin:8px 0 0}.ledger li{display:grid;grid-template-columns:1fr auto;gap:2px 12px;padding:10px 0;border-top:1px dashed var(--line)}.ledger .what{font-weight:600}.ledger .when,.ledger .after{font-size:14px;color:#4a5a70}.ledger .change{font-weight:750;text-align:right}.ledger .change.down{color:#9a3b00}
+
+/* Decision journal: OpenArt grammar — blue advice, amber intention, green action, violet task, grey dashed unknown. */
+.journalList{display:grid;gap:8px;margin:12px 0}
+.journalListItem{text-align:left;background:#f6f9fd;color:inherit;border:1px solid var(--line);border-radius:10px;padding:12px;display:grid;gap:4px;font:inherit}
+.journalListItem strong{color:var(--blue)}
+.journalAdvice{border-left:4px solid var(--blue);background:#f4f8ff;padding:14px 16px;border-radius:8px;margin:14px 0}
+.journalPanel{border-top:1px dashed var(--line);padding:14px 0}
+.journalPanel h3{margin:0 0 8px;font-size:18px}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.chip{background:#fff7ea;color:#9a5600;border:1px solid #9a5600;border-radius:999px;padding:8px 12px;font-weight:650}
+.chip.selected{background:#9a5600;color:white}
+.outcomeGrid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.journalAudit{margin-top:14px}
+.journalLegend{display:grid;gap:8px;border-top:1px dashed var(--line);padding-top:14px;margin-top:14px}
+.tag{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:4px 10px;font-size:13px;font-weight:650;border:1px solid}
+.tag.advice{color:#1663e0;border-color:#1663e0;background:#eaf1fd}
+.tag.intention{color:#9a5600;border-color:#9a5600;background:#fbeedb}
+.tag.action{color:#1f7a3d;border-color:#1f7a3d;background:#e8f5ec}
+.tag.task{color:#6b3fa0;border-color:#6b3fa0;background:#f1eafb}
+.tag.unknown{color:#6b7785;border:2px dashed #9aa5b1;background:#f4f6f8}
+.state-unknown{color:#6b7785;border:2px dashed #9aa5b1;border-radius:8px;padding:8px 10px;background:#f4f6f8}
+@media(max-width:720px){.outcomeGrid{grid-template-columns:1fr}}

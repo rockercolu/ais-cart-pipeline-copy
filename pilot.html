@@ -34,6 +34,23 @@
 <p id="working" role="status" hidden>Reading the screenshot and checking its terms…</p><div id="answer" aria-live="polite"></div>
 </section>
 <section class="card" id="historyCard" hidden><div class="row"><h2>Your saved checks</h2><button id="refresh" class="secondary">Refresh account</button></div><p id="refreshStatus" class="hint" role="status"></p><p class="hint">Saved across devices. Original screenshots are not stored in history.</p><div id="history"></div></section>
+<section class="card" id="journalCard" hidden>
+<div class="row"><h2>Decision journal</h2><button id="journalClose" class="secondary" type="button">Close</button></div>
+<p class="hint">A saved recommendation is a snapshot. It never changes; later entries are added, not edited. Opening a journal does not spend a credit or call a model.</p>
+<div id="journalList" class="journalList"></div>
+<div id="journalDetail" hidden>
+<div id="journalAdvice" class="journalAdvice"></div>
+<div id="intentionPanel" class="journalPanel"></div>
+<div id="outcomePanel" class="journalPanel"></div>
+<div id="purchasePanel" class="journalPanel"></div>
+<div id="journalAudit" class="journalAudit"></div>
+</div>
+<div class="journalLegend">
+<p class="hint"><strong>Colour and symbol key.</strong> <span class="tag advice">● Blue: AisCart advice</span> <span class="tag intention">◆ Amber: your intention</span> <span class="tag action">✓ Green: confirmed action</span> <span class="tag task">▲ Violet: task result</span> <span class="tag unknown">┄ Grey dashed: unknown / ongoing</span></p>
+<p class="hint">Meta AI originated the journal proposal; Replit supplied interaction prototypes and replacement ideas; Canva supplied the visual thread exploration; OpenArt supplied the selected color coding; Ploy, Base44, Claude, Spark, Wonder, Lovable and Figma supplied specific refinements described in the brief. Lance and Zero jointly authored prompts and directed synthesis.</p>
+<p class="hint">Replit originated the Decision Bet; Vincen formalised it as a falsifiable one-tap field; the mandatory forecast is deliberately deferred in this slice.</p>
+</div>
+</section>
 <footer><details><summary>What this pilot saves and shares</summary><p>Account authentication is handled by Supabase. Tool names, questions, extracted purchase facts and results are saved to your account. A screenshot is sent to the analysis service and Meta’s models to run the check; its original image bytes are not saved in this app’s history. Delete individual saved checks from the history list.</p><p>Stripe hosts the payment form. This pilot refuses live Stripe keys and accepts only sandbox payments. It does not collect or store card numbers. These are draft pilot terms, not an approved public sales offer.</p></details>
 <a href="/">Return to the existing screenshot and goal tester</a></footer>
 </main></body></html>
