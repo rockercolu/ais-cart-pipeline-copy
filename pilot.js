@@ -37,7 +37,7 @@ function accountLost(error){
  if(!account)return;
  const was=account.user?.email||'the previous account';
  sessionRun++;account=null;inventory=[];history=[];creditEvents=null;journals=[];currentJournal=null;renderRun++;
- $('tools').value='';$('answer').textContent='';$('journalList').textContent='';$('journalDetail').hidden=true;renderHistory();renderJournalList();renderCredits();showAccount();
+ $('taskLabel').value='';$('tools').value='';$('answer').textContent='';$('journalList').textContent='';$('journalDetail').hidden=true;renderHistory();renderJournalList();renderCredits();showAccount();
  if(error.code==='account_changed'||error.code==='account_mismatch'){
   message('Nothing was changed. This page was showing '+was+', but a different account is signed in in another tab. Loading that account now.');
   refresh();
@@ -91,6 +91,7 @@ async function refresh(retried=false){
   let ledger=null;try{ledger=await api('credits');}catch{}
   let journalList=null;try{journalList=await api('journal_list','POST',{expectedUserId:session.user?.id});}catch{}
   if(run!==sessionRun||seq!==refreshSeq)return;
+  if(account&&account.user?.id!==session.user?.id){sessionRun++;renderRun++;currentJournal=null;$('journalDetail').hidden=true;$('answer').textContent='';$('taskLabel').value='';}
   account=session;inventory=saved.tools;revision=saved.revision;$('tools').value=inventory.join('\n');history=recent.checks;
   journals=journalList?.journals||[];renderHistory();renderJournalList();
   creditEvents=ledger&&ledger.userId===session.user?.id?ledger.events:null;renderCredits();}
@@ -124,7 +125,7 @@ $('resetForm').onsubmit=async event=>{
  }finally{$('saveNewPassword').disabled=$('newPassword').disabled=!recovery;}
 };
 function clearAccountBrowserTools(){try{if(localStorage.getItem('aiscart-owned-tools-owner')){localStorage.setItem('aiscart-owned-tools','[]');localStorage.setItem('aiscart-owned-tools-owner','');}}catch{}}
-$('logout').onclick=async()=>{sessionRun++;try{await api('logout','POST',{});clearAccountBrowserTools();account=null;history=[];journals=[];currentJournal=null;renderRun++;$('history').textContent='';$('journalList').textContent='';$('journalDetail').hidden=true;$('answer').textContent='';$('tools').value='';$('preview').hidden=true;$('screenshot').value='';pendingCheck=null;showAccount();message('Signed out.');}catch(error){message(error.message);}};
+$('logout').onclick=async()=>{sessionRun++;try{await api('logout','POST',{});clearAccountBrowserTools();$('taskLabel').value='';account=null;history=[];journals=[];currentJournal=null;renderRun++;$('history').textContent='';$('journalList').textContent='';$('journalDetail').hidden=true;$('answer').textContent='';$('tools').value='';$('preview').hidden=true;$('screenshot').value='';pendingCheck=null;showAccount();message('Signed out.');}catch(error){message(error.message);}};
 $('saveTools').onclick=async()=>{try{const tools=[...new Set($('tools').value.split('\n').map(x=>x.trim()).filter(Boolean))];const uid=account?.user?.id;const saved=await api('inventory','PUT',{tools,revision,expectedUserId:uid});if(!uid||saved.userId!==uid||account?.user?.id!==uid){message('Your account changed while saving, so this page was not updated. Refresh to see the right tools.');return;}inventory=saved.tools;revision=saved.revision;message('Tools saved to your account.');}catch(error){message(error.message+' Refresh account to load the latest saved inventory.');}};
 $('importTools').onclick=()=>{try{const owner=localStorage.getItem('aiscart-owned-tools-owner')||'';if(owner&&owner!==account?.user?.id){message('The tool list in this browser belongs to another account, so it was not copied.');return;}$('tools').value=JSON.parse(localStorage.getItem('aiscart-owned-tools')||'[]').filter(x=>typeof x==='string').join('\n');message('Tools copied into the form. Press Save tools to add them to this account.');}catch{message('No readable inventory was found in this browser.');}};
 $('checkout').onclick=async()=>{
@@ -165,8 +166,8 @@ function render(result){
  const run=++renderRun;
  const v=result.verdict;
  $('answer').innerHTML=`<p class="decision">${esc({TRIAL:'TEST',REJECT:"DON’T BUY"}[v.decision]||v.decision)}</p><h2>${esc(v.headline)}</h2><p><strong>Due today:</strong> ${esc(result.facts?.total_due_now?.value||'Not shown')}</p>
- ${checkoutSummary(result)}<ul>${(v.check_before_buying||[]).map(x=>`<li>${esc(purchaseInstruction(x))}</li>`).join('')}</ul><div id="ownedOptions"></div>${checkId?'<button type="button" class="secondary" id="resultJournal">Save to Decision Journal (optional)</button>':''}<details><summary>View evidence</summary><pre id="facts"></pre></details>`;
- if(checkId)$('resultJournal').onclick=()=>openJournal(checkId);
+ ${checkoutSummary(result)}<ul>${(v.check_before_buying||[]).map(x=>`<li>${esc(purchaseInstruction(x))}</li>`).join('')}</ul><div id="ownedOptions"></div><div id="practicalContext" hidden></div>${checkId?'<button type="button" class="secondary" id="resultJournal">Save to Decision Journal (optional)</button>':''}<details><summary>View evidence</summary><pre id="facts"></pre></details>`;
+ if(checkId){$('resultJournal').onclick=()=>openJournal(checkId);loadPracticalContext(checkId,run,journalUid());}
  $('facts').textContent=JSON.stringify({facts:result.facts,checks:result.checks,verdict_checks:result.verdict_checks},null,2);
  fetch('/api/recommend',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pipeline:result,ownedTools:inventory})}).then(r=>r.json()).then(data=>{
   const box=$('ownedOptions');if(!box||run!==renderRun)return;
@@ -230,7 +231,7 @@ async function submitCheck(confirmRepeat){
  try{
   const image=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=reject;reader.readAsDataURL(file);});
   const result=await api('analyze','POST',{requestId,image,question:$('question').value,expectedUserId:checkUser,...(confirmRepeat?{confirmRepeat:true}:{})});
-  if(sessionAtStart!==sessionRun)return;pendingCheck=null;
+  if(sessionAtStart!==sessionRun){if(account&&account.user?.id!==checkUser)message('Your account changed while this check was running. It was saved to the account that started it.');return;}pendingCheck=null;
   if(account?.user?.id!==checkUser){message('Your account changed while this check was running. It was saved to the account that started it.');await refresh();return;}
   render(result,requestId);await refresh();
  }catch(error){
@@ -271,7 +272,36 @@ function renderJournalDetail(){
  const missing=h.missing_evidence;
  const missingHtml=missing==null?'<p class="state-unknown">Missing evidence: not recorded in the saved analysis.</p>':(Array.isArray(missing)&&missing.length?`<p>Missing evidence recorded in the saved analysis: ${missing.map(esc).join(', ')}</p>`:'<p class="state-unknown">Missing evidence: none recorded in the saved analysis.</p>');
  $('journalAdvice').innerHTML=`<p class="tag advice">● AisCart advice</p><p class="decision">${esc(h.verdict)}</p><h3>${esc(h.question)}</h3><p class="hint">Engine: ${esc(h.advice_engine||'not recorded')} · Prompt: ${esc(h.advice_prompt_version||'not recorded')} · Saved ${esc(new Date(h.created_at).toLocaleString())}</p>${missingHtml}<details><summary>Preserved advice snapshot</summary><pre>${esc(JSON.stringify(h.advice_snapshot,null,2))}</pre></details>`;
- renderIntention(c);renderOutcome(c);renderPurchase(j);renderAudit(j);
+ renderIntention(c);renderPracticalNote(j);renderOutcome(c);renderPurchase(j);renderAudit(j);
+}
+// Manus V2: carry one voluntary, dated note; never infer availability or close-out.
+function practicalNote(j){return (j.entries||[]).filter(e=>e.kind==='note'&&e.payload?.purpose==='practical_return').at(-1);}
+function renderPracticalNote(j){
+ const saved=practicalNote(j),active=saved?.payload?.active===true;
+ const label=saved?.payload?.task_label||$('taskLabel').value.trim();
+ $('practicalNotePanel').innerHTML=`<details><summary>A practical note for next time (optional)</summary><p class="hint">Owning a tool does not tell us whether you can use it today. Keep a short check for the same task, such as “Test the export before the deadline”. This does not record an outcome.</p><label>Task name<input id="practicalTask" maxlength="120" value="${esc(label)}"></label><label>Your note<input id="practicalText" maxlength="280" value="${esc(active?saved.value:'')}" placeholder="Check I can export today"></label><button type="button" id="keepPractical">Keep this note</button>${active?'<button type="button" class="secondary" id="retirePractical">Stop carrying this note</button>':''}</details>`;
+ $('keepPractical').onclick=()=>savePracticalNote(false);
+ if(active)$('retirePractical').onclick=()=>savePracticalNote(true);
+}
+async function savePracticalNote(retire){
+ const run=sessionRun,uid=journalUid(),journalId=currentJournal?.header?.id;
+ if(!uid||!journalId)return;
+ const taskLabel=$('practicalTask').value.trim(),note=retire?'':$('practicalText').value.trim();
+ if(!taskLabel||(!retire&&!note)){message('Add a task name and a short note, or leave this optional step.');return;}
+ try{await api('journal_practical_note','POST',{journalId,taskLabel,note,idempotencyKey:journalKey('practical:'+journalId),expectedUserId:uid});
+  if(run!==sessionRun||uid!==journalUid())return;
+  clearJournalKey('practical:'+journalId);await loadJournal(journalId);
+ }catch(error){if(run===sessionRun&&uid===journalUid())message(error.message);}
+}
+async function loadPracticalContext(checkId,renderAtStart,uid){
+ const run=sessionRun,taskLabel=$('taskLabel').value.trim();
+ if(!uid||!taskLabel)return;
+ try{const data=await api('journal_context','POST',{checkId,taskLabel,expectedUserId:uid});
+  if(run!==sessionRun||uid!==journalUid()||renderAtStart!==renderRun||taskLabel!==$('taskLabel').value.trim())return;
+  const box=$('practicalContext'),c=data.context;if(!box||!c)return;
+  box.innerHTML=`<details><summary>A note you kept for ${esc(c.taskLabel)}</summary><p>${esc(c.note)}</p><p class="hint">Kept by you on ${esc(new Date(c.recordedAt).toLocaleDateString())}. Availability may have changed. This note does not change the verdict or confirm current credits, billing, or task success.</p><button type="button" class="secondary" id="dismissPractical">Dismiss note</button></details>`;
+  box.hidden=false;$('dismissPractical').onclick=()=>{box.hidden=true;};
+ }catch{} // The current verdict remains usable if historical context is unavailable.
 }
 function renderIntention(c){
  const labels={plan_to_buy:'Plan to buy',try_owned:'Try owned',wait:'Wait',not_sure:'Not sure'};

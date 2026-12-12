@@ -11,6 +11,8 @@ from . import pilot
 from .pilot import PilotError
 
 JOURNAL_ACTIONS = {
+    'journal_practical_note': 'POST',
+    'journal_context': 'POST',
     'journal_open': 'POST',
     'journal_list': 'POST',
     'journal_get': 'POST',
@@ -93,6 +95,17 @@ def handle_journal(action, uid, body, store=None):
     function is called.
     """
     store = _store(store)
+    if action in ('journal_practical_note', 'journal_context'):
+        label = _text(body.get('taskLabel'), 'Task name', 120) or ''
+        if action == 'journal_context':
+            return _result(store.rpc('journal_context', {
+                'p_user': uid, 'p_check': _id(body.get('checkId'), 'check id'), 'p_task_label': label}))
+        if not label:
+            raise PilotError(400, 'invalid_request', 'Name the task for this note.')
+        note = _text(body.get('note'), 'Practical note', 280) or ''
+        return _result(store.rpc('journal_practical_note', {
+            'p_user': uid, 'p_journal': _id(body.get('journalId'), 'journal id'),
+            'p_task_label': label, 'p_note': note, 'p_idempotency_key': _key(body.get('idempotencyKey'))}))
     if action == 'journal_open':
         check = _id(body.get('checkId'), 'check id')
         key = _key(body.get('idempotencyKey'))

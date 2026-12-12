@@ -12,7 +12,7 @@ const OWNER='11111111-1111-4111-8111-111111111111', OTHER='22222222-2222-4222-82
  create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
  grant usage on schema public,auth to anon,authenticated,service_role; grant execute on function auth.uid() to authenticated;
  insert into auth.users values('${OWNER}'),('${OTHER}');`);
- for(const file of ['001_first_user_pilot.sql','003_ad_usage_limit.sql','004_credit_history_refunds.sql','005_decision_journal.sql','20261210134524_shared_api_limit.sql','20261210134932_payment_restoration.sql'])
+ for(const file of ['001_first_user_pilot.sql','003_ad_usage_limit.sql','004_credit_history_refunds.sql','005_decision_journal.sql','006_practical_return_note.sql','20261210134524_shared_api_limit.sql','20261210134932_payment_restoration.sql'])
   await db.exec(fs.readFileSync('migrations/'+file,'utf8'));
  let verify=fs.readFileSync('sql/verify.sql','utf8').replace(/^\\set.*$/mg,'').replaceAll(":'owner'",`'${OWNER}'`).replaceAll(":'other'",`'${OTHER}'`);
  await db.exec(verify);
@@ -34,6 +34,38 @@ const OWNER='11111111-1111-4111-8111-111111111111', OTHER='22222222-2222-4222-82
  await assert.rejects(()=>db.query('delete from journal_entry where journal_id=$1',[journal]),/append-only/);
  await assert.rejects(()=>db.query("update journal_entry set value='changed' where journal_id=$1",[journal]),/append-only/);
  console.log('PASS direct edits and deletes refused');
+ // Manus: only an explicitly kept note for the same chosen task travels.
+ const later='44444444-4444-4444-8444-444444444444';
+ await db.query('insert into pilot_checks(id,user_id,question,result) values($1,$2,$3,$4)',[later,OWNER,'A different purchase',JSON.stringify({verdict:{decision:'BUY'}})]);
+ const keep=async(user,jid,label,note,key)=>(await db.query('select journal_practical_note($1,$2,$3,$4,$5) as d',[user,jid,label,note,key])).rows[0].d;
+ const context=async(user,id,label)=>(await db.query('select journal_context($1,$2,$3) as d',[user,id,label])).rows[0].d;
+ const before=(await db.query('select advice_snapshot from journal_header where id=$1',[journal])).rows[0].advice_snapshot;
+ const actionsBefore=(await db.query("select count(*)::int as n from journal_entry where kind in ('action','task_result')")).rows[0].n;
+ assert.equal((await context(OWNER,later,'Export client video')).context,null);
+ assert.equal((await keep(OTHER,journal,'Export client video','bad','cross-note')).error,'not_found');
+ assert.equal((await keep(OWNER,journal,'Export client video','Test the export today','keep-1')).ok,true);
+ await keep(OWNER,journal,'Export client video','Test the export today','keep-1');
+ assert.equal((await db.query("select count(*)::int as n from journal_entry where payload->>'purpose'='practical_return'")).rows[0].n,1);
+ const recalled=(await context(OWNER,later,'  EXPORT   client video  ')).context;
+ assert.equal(recalled.note,'Test the export today');assert.equal(recalled.checkId,check);assert.ok(recalled.recordedAt);
+ assert.equal((await context(OTHER,later,'Export client video')).error,'not_found');
+ assert.equal((await context(OWNER,check,'Export client video')).context,null);
+ assert.equal((await context(OWNER,later,'Export a different job')).context,null);
+ assert.equal((await context(OWNER,later,'')).context,null);
+ // An ordinary reflection note must never be promoted into contextual advice.
+ await db.query('select journal_record_outcome($1,$2,null,null,$3,$4,false)',[OWNER,journal,'Ordinary reflection','reflection-1']);
+ assert.equal((await context(OWNER,later,'Export client video')).context.note,'Test the export today');
+ await keep(OWNER,journal,'Export client video','', 'retire-1');
+ assert.equal((await context(OWNER,later,'Export client video')).context,null);
+ assert.equal((await keep(OWNER,journal,'x','a'.repeat(281),'long')).error,'invalid_request');
+ assert.deepEqual((await db.query('select advice_snapshot from journal_header where id=$1',[journal])).rows[0].advice_snapshot,before);
+ assert.equal((await db.query("select count(*)::int as n from journal_entry where kind in ('action','task_result')")).rows[0].n,actionsBefore);
+ assert.equal((await db.query('select count(*)::int as n from pilot_inventory')).rows[0].n,0);
+ await db.exec('set role authenticated');
+ await assert.rejects(()=>context(OWNER,later,'Export client video'),/permission denied/);
+ await db.exec('reset role');
+ await db.exec(fs.readFileSync('migrations/006_practical_return_note.sql','utf8'));
+ console.log('PASS kept task note: exact opt-in scope, ownership, idempotence, retirement and no inferred outcomes');
  await db.query('delete from pilot_checks where id=$1',[check]);
  assert.equal((await db.query('select count(*)::int as n from journal_header where id=$1',[journal])).rows[0].n,0);
  assert.equal((await db.query('select count(*)::int as n from journal_entry where journal_id=$1',[journal])).rows[0].n,0);

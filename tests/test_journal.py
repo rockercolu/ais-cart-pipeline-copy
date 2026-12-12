@@ -626,3 +626,46 @@ def test_specific_action_does_not_infer_task_success(ctx, action):
     assert got['journal']['current']['action'] == action
     assert got['journal']['current']['task_result_silent'] is True
     assert not store.inventory
+
+
+@pytest.mark.parametrize('body', [
+    {'taskLabel': '', 'note': 'Test export'},
+    {'taskLabel': 'x' * 121, 'note': 'Test export'},
+    {'taskLabel': 'Video', 'note': 'x' * 281},
+    {'taskLabel': 'Video', 'note': 42},
+])
+def test_practical_note_rejects_invalid_payload_before_write(ctx, body):
+    store, calls = ctx
+    before = len(calls)
+    status, _ = call('journal_practical_note', {'journalId': str(uuid.uuid4()), 'idempotencyKey': 'note', **body})
+    assert status == 400
+    assert len(calls) == before
+
+
+def test_practical_note_account_mismatch_refused(ctx):
+    store, calls = ctx
+    before = len(calls)
+    status, data = call('journal_practical_note', {'journalId': str(uuid.uuid4()), 'taskLabel': 'Video', 'note': 'Test export', 'idempotencyKey': 'note'}, expected=OTHER)
+    assert status == 409 and data['error']['code'] == 'account_changed'
+    assert len(calls) == before
+
+
+def test_practical_note_and_context_use_cookie_identity_and_journal_rpcs(ctx, monkeypatch):
+    store, calls = ctx
+    received = []
+    def save(body):
+        received.append(body)
+        return {'ok': True, 'entry': {'kind': 'note', 'value': body['p_note']}}
+    def read(body):
+        received.append(body)
+        return {'ok': True, 'context': None}
+    monkeypatch.setattr(store, 'journal_practical_note', save, raising=False)
+    monkeypatch.setattr(store, 'journal_context', read, raising=False)
+    jid, check = str(uuid.uuid4()), str(uuid.uuid4())
+    status, _ = call('journal_practical_note', {'journalId': jid, 'taskLabel': 'Export video', 'note': 'Test export today', 'idempotencyKey': 'keep', 'userId': OTHER}, expected=OWNER)
+    assert status == 200
+    status, data = call('journal_context', {'checkId': check, 'taskLabel': 'Export video', 'userId': OTHER}, expected=OWNER)
+    assert status == 200 and data['context'] is None
+    assert calls == ['journal_practical_note', 'journal_context']
+    assert all(body['p_user'] == OWNER for body in received)
+    assert not store.inventory and not store.entries and not store.usage

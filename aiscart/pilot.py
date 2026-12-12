@@ -152,7 +152,7 @@ def handle(method,action,headers,raw):
                 'missing':[k for k,v in c.items() if not v]})
         if action=='webhook' and method=='POST':return response(200,webhook(headers,raw))
         allowed={'signup':{'POST'},'login':{'POST'},'reset':{'POST'},'new_password':{'POST'},'logout':{'POST'},'session':{'GET'},'inventory':{'GET','PUT'},'history':{'GET','DELETE'},'credits':{'GET'},'checkout':{'POST'},'analyze':{'POST'},'ad':{'POST'},
-                 'journal_open':{'POST'},'journal_list':{'POST'},'journal_get':{'POST'},'journal_intention':{'POST'},'journal_outcome':{'POST'},'journal_purchase_report':{'POST'},'journal_purchase_confirm':{'POST'},'journal_purchase_decline':{'POST'}}
+                 'journal_practical_note':{'POST'},'journal_context':{'POST'},'journal_open':{'POST'},'journal_list':{'POST'},'journal_get':{'POST'},'journal_intention':{'POST'},'journal_outcome':{'POST'},'journal_purchase_report':{'POST'},'journal_purchase_confirm':{'POST'},'journal_purchase_decline':{'POST'}}
         if action not in allowed or method not in allowed[action]:raise PilotError(405,'method_not_allowed','That action or method is not supported.')
         if method!='GET':verify_origin(headers)
         try:body=json.loads(raw or b'{}')

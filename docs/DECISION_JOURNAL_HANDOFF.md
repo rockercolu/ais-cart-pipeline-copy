@@ -34,7 +34,7 @@ Purchase reporting and inventory addition are separate steps. Confirm Add writes
 | Vincen integration package | Four original commits retained, then corrected by Zero. Old standalone Neon lab is not deployed. |
 | Claude Decision Thread HTML | Multiple actions, optional return and availability/capability distinction inform the synthesis. Its standalone tests are not evidence of backend integration. |
 | Genspark | Transcript/context only. Locked generated endpoint artifacts were not inspected or represented as implemented. |
-| Manus | Creative direction informs optional close-out. Its credit-paused build has no delivered patch in this integration. |
+| Manus | V2 practical returning note implemented by Lance/Zero: explicit task name, dated optional cue beneath the next verdict, no close-out obligation. Her credit-paused code build supplied no patch. See `MANUS_NOTE_INTEGRATION.md`. |
 
 ## Validation and limits
 
@@ -47,8 +47,8 @@ Native `tests/test_journal_sql.py` requires local psql; it is skipped where unav
 ## Small review and rollout sequence
 
 1. Review this diff on the named baseline; confirm the four intention labels (proposed, not a quoted agreement from Amir).
-2. Apply migration 005 to a disposable/staging Supabase database after 001/003/004. Exercise RLS using two real staging accounts, account deletion, conflicting inventory writes and retries.
+2. Apply migrations 005 and 006 to a disposable/staging Supabase database after 001/003/004. Exercise RLS using two real staging accounts, account deletion, conflicting inventory writes and retries.
 3. Review a preview with the three journeys: follow WAIT/use owned; buy differently; ignore versus explicitly no action. Verify purchase then task unknown and decline inventory unchanged.
 4. Merge and apply to the pilot only after the owner approves that concrete staging result. Keep real model reruns/payment operations separate.
 
-For rollback, revert the application commits first. Preserve journal data for an explicit retention/export decision; do not drop tables or delete branches as a data rollback. No automatic reminders, receipts, Gmail access, quota detection, compulsory Decision Bet, personalization or replacement/cancellation workflow is included in this slice. A later replacement label must never imply canceled billing.
+For rollback, revert the application commits first. Preserve journal data for an explicit retention/export decision; do not drop tables or delete branches as a data rollback. No automatic reminders, receipts, Gmail access, quota detection, compulsory Decision Bet, automatic verdict personalization or replacement/cancellation workflow is included in this slice. A user-kept note can return under an explicit matching task name; it never rewrites advice or enters the paid model. A later replacement label must never imply canceled billing.
