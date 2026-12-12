@@ -32,6 +32,7 @@ function openPage() {
     fetch: (url, options) => {
       const action = new URL(url, 'http://x').searchParams.get('action');
       // Credit history is optional detail; unless a test holds it, it answers "unavailable" at once.
+      if (action === 'journal_list') return Promise.resolve(reply(200, {journals: []}));
       if (action === 'credits' && !page.holdCredits) return Promise.resolve({ok: false, status: 503, json: async () => ({error: {code: 'pilot_unavailable', message: 'x'}})});
       return new Promise(resolve => page.requests.push({
         action, method: (options && options.method) || 'GET',
@@ -279,6 +280,47 @@ async function signedIn(uid, tools) {
   assert.match(page.element('message').textContent, /signed out in another tab/);
   assert.equal(page.requests.filter(r => r.action === 'session').length, 0, 'no account is loaded after a sign-out');
   console.log('PASS pilot.html shows credit history for the account shown, and clears a stale account view after a refusal (9-11)');
+
+  // A journal response for A must not be displayed after switching to B.
+  page = await signedIn(A, ['Canva']);
+  page.run("loadJournal('old-journal')");
+  const lateJournal = await page.next('journal_get');
+  page.run("sessionRun++;account={user:{id:'"+B+"'}};currentJournal=null");
+  lateJournal.resolve(reply(200, {journal: {header: {id:'old-journal'}}}));
+  await tick();
+  assert.equal(page.run('currentJournal'), null);
+  // A mutation must retain its original target and stop before reloading it under B.
+  page.run("account={user:{id:'"+A+"'}};currentJournal={header:{id:'old-journal'}};saveIntention('wait')");
+  const lateSave = await page.next('journal_intention');
+  assert.equal(lateSave.body.expectedUserId, A);
+  page.run("sessionRun++;account={user:{id:'"+B+"'}};currentJournal=null");
+  lateSave.resolve(reply(200, {}));
+  await tick();
+  assert.equal(page.requests.filter(r=>r.action==='journal_get').length, 0);
+  console.log('PASS journal reads and mutations discard late account responses');
+
+  // Manus note retrieval is opt-in, read-only, escaped, and bound to the current view.
+  page = await signedIn(A, ['Canva']);
+  page.element('taskLabel').value='';
+  page.run("loadPracticalContext('check',renderRun,account.user.id)");
+  await tick();assert.equal(page.requests.filter(r=>r.action==='journal_context').length,0);
+  page.element('taskLabel').value='Export client video';
+  page.run("loadPracticalContext('check',renderRun,account.user.id)");
+  const noteRead=await page.next('journal_context');
+  assert.equal(noteRead.body.expectedUserId,A);assert.equal(noteRead.body.taskLabel,'Export client video');
+  noteRead.resolve(reply(200,{context:{taskLabel:'Export client video',note:'<img src=x onerror=alert(1)>',recordedAt:'2026-12-11T12:00:00Z'}}));
+  await tick();
+  assert.match(page.element('practicalContext').innerHTML,/&lt;img/);
+  assert.match(page.element('practicalContext').innerHTML,/Availability may have changed/);
+  page.element('dismissPractical').onclick();
+  assert.equal(page.element('practicalContext').hidden,true);
+  assert.equal(page.requests.length,0,'reading/dismissing does not record an outcome or call a model');
+  page.run("loadPracticalContext('check',renderRun,account.user.id)");
+  const staleNote=await page.next('journal_context');
+  page.run("sessionRun++;account={user:{id:'"+B+"'}}");
+  staleNote.resolve(reply(200,{context:{taskLabel:'Export client video',note:'PRIVATE NOTE',recordedAt:'2026-12-11T12:00:00Z'}}));
+  await tick();assert.doesNotMatch(page.element('practicalContext').innerHTML,/PRIVATE NOTE/);
+  console.log('PASS contextual note opt-in, escaping, dismissal, no write and account isolation');
 
   console.log('PASS pilot.html applies answers only for the account that asked: pending save, overlapping refresh, mid-refresh account change and history for another account');
 })().catch(err => { console.error(err); process.exitCode = 1; });

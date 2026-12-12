@@ -151,7 +151,8 @@ def handle(method,action,headers,raw):
                 'checkoutSetupChecks':{'accountSettingsPresent':all(c[k] for k in account_keys),'stripeTestKeyFormat':c['STRIPE_SECRET_KEY'].startswith('sk_test_') and len(c['STRIPE_SECRET_KEY'])>12,'webhookSecretFormat':c['STRIPE_WEBHOOK_SECRET'].startswith('whsec_') and len(c['STRIPE_WEBHOOK_SECRET'])>12},
                 'missing':[k for k,v in c.items() if not v]})
         if action=='webhook' and method=='POST':return response(200,webhook(headers,raw))
-        allowed={'signup':{'POST'},'login':{'POST'},'reset':{'POST'},'new_password':{'POST'},'logout':{'POST'},'session':{'GET'},'inventory':{'GET','PUT'},'history':{'GET','DELETE'},'credits':{'GET'},'checkout':{'POST'},'analyze':{'POST'},'ad':{'POST'}}
+        allowed={'signup':{'POST'},'login':{'POST'},'reset':{'POST'},'new_password':{'POST'},'logout':{'POST'},'session':{'GET'},'inventory':{'GET','PUT'},'history':{'GET','DELETE'},'credits':{'GET'},'checkout':{'POST'},'analyze':{'POST'},'ad':{'POST'},
+                 'journal_practical_note':{'POST'},'journal_context':{'POST'},'journal_open':{'POST'},'journal_list':{'POST'},'journal_get':{'POST'},'journal_intention':{'POST'},'journal_outcome':{'POST'},'journal_purchase_report':{'POST'},'journal_purchase_confirm':{'POST'},'journal_purchase_decline':{'POST'}}
         if action not in allowed or method not in allowed[action]:raise PilotError(405,'method_not_allowed','That action or method is not supported.')
         if method!='GET':verify_origin(headers)
         try:body=json.loads(raw or b'{}')
@@ -226,7 +227,11 @@ def handle(method,action,headers,raw):
         # value is only ever used to refuse; the cookie stays the sole source of identity.
         expected=body.get('expectedUserId')
         if expected is not None and expected!=uid:
-            raise PilotError(409,'account_changed','You are signed in as a different account in another tab. Refresh this page before continuing.')
+            code='account_changed'
+            raise PilotError(409,code,'You are signed in as a different account in another tab. Refresh this page before continuing.')
+        if action.startswith('journal_'):
+            from .journal import handle_journal
+            return response(200,handle_journal(action,uid,body))
         if action=='session':
             # First authenticated session provisions a zero-credit account without manual SQL.
             sb('/rest/v1/pilot_accounts?on_conflict=user_id','POST',{'user_id':uid},privileged=True,prefer='resolution=ignore-duplicates,return=minimal')
