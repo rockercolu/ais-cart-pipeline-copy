@@ -244,6 +244,7 @@ function journalRequest(box,question){
  if(question==='inventory'){const v=set.querySelector('[data-field="tool"]').value.trim();if(!v)return null;detail.tool=v;}
  return {kind:question,answer,detail};
 }
+const journalKeys={};
 function mountJournal(){
  const box=$('journal');if(!box||!currentJournal)return;
  const {checkId,result,opts}=currentJournal;
@@ -259,8 +260,12 @@ function mountJournal(){
   const request=journalRequest(box,button.dataset.save);const status=box.querySelector('[data-journal-status]');
   if(!request){status.textContent=button.dataset.save==='inventory'?'Enter a tool name first.':'Choose an answer first.';return;}
   const uid=account?.user?.id,run=renderRun;button.disabled=true;
+  // One key per answer until it saves, so a retry after a lost response can't save it twice.
+  const keyFor=checkId+':'+request.kind+':'+request.answer;
+  const requestKey=journalKeys[keyFor]||(journalKeys[keyFor]=crypto.randomUUID());
   try{
-   const saved=await api('decision','POST',{checkId,...request,expectedUserId:uid});
+   const saved=await api('decision','POST',{checkId,...request,requestKey,expectedUserId:uid});
+   delete journalKeys[keyFor];
    if(saved.userId!==uid||account?.user?.id!==uid){message('Your account changed while saving, so this page was not updated. Refresh to see the right account.');return;}
    if(decisionEvents)decisionEvents[checkId]=saved.events;
    if(request.kind==='inventory')await refresh();   // the tool list changed on the server

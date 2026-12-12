@@ -412,7 +412,9 @@ def record_decision(uid,body):
     kind=body.get('kind');answer=body.get('answer')
     if kind not in DECISION_ANSWERS or answer not in DECISION_ANSWERS[kind]:
         raise PilotError(400,'invalid_decision','That answer isn’t one of the options.')
-    saved=rpc('pilot_record_decision',{'p_user':uid,'p_check':check_id,'p_kind':kind,'p_answer':answer,'p_detail':decision_detail(kind,answer,body.get('detail'))})
+    # The page sends one key per save; a retry with the same key returns the saved answer instead of adding another.
+    request_key=valid_id(body.get('requestKey')) if body.get('requestKey') is not None else None
+    saved=rpc('pilot_record_decision',{'p_user':uid,'p_check':check_id,'p_kind':kind,'p_answer':answer,'p_detail':decision_detail(kind,answer,body.get('detail')),'p_request':request_key})
     status=(saved or {}).get('status')
     if status=='recorded':return {'checkId':check_id,'events':saved.get('events') or []}
     if status=='not_found':raise PilotError(404,'check_not_found','That saved check isn’t in your history any more. Refresh your account.')

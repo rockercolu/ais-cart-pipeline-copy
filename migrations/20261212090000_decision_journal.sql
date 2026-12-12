@@ -10,6 +10,7 @@ create table if not exists public.pilot_decisions (
  kind text not null check (kind in ('plan','opinion','action','inventory')),
  answer text not null,
  detail jsonb not null default '{}'::jsonb check (jsonb_typeof(detail)='object' and pg_column_size(detail)<8000),
+ request_key uuid,
  created_at timestamptz not null default now(),
  constraint pilot_decisions_answer check (
   (kind='plan' and answer in ('wait','look_elsewhere','use_owned','buy')) or
@@ -17,10 +18,13 @@ create table if not exists public.pilot_decisions (
   (kind='action' and answer in ('bought','not_yet','decided_not')) or
   (kind='inventory' and answer='added'))
 );
+alter table public.pilot_decisions add column if not exists request_key uuid;
 -- The plan, the opinion and the inventory confirmation are answered once per check. The follow-up can be
 -- answered "Not yet" more than once before a final "bought" or "decided not to".
 create unique index if not exists pilot_decisions_once on public.pilot_decisions(check_id,kind) where kind in ('plan','opinion','inventory');
 create index if not exists pilot_decisions_by_check on public.pilot_decisions(check_id,id);
+-- A retried save (same request key) returns the saved answer instead of adding a second row.
+create unique index if not exists pilot_decisions_request on public.pilot_decisions(check_id,request_key) where request_key is not null;
 alter table public.pilot_decisions enable row level security;
 drop policy if exists decisions_owner_read on public.pilot_decisions;
 create policy decisions_owner_read on public.pilot_decisions for select to authenticated using(user_id=auth.uid());
@@ -34,13 +38,17 @@ language sql stable security definer set search_path=public as $$
  from pilot_decisions where check_id=p_check and user_id=p_user
 $$;
 
-create or replace function public.pilot_record_decision(p_user uuid,p_check uuid,p_kind text,p_answer text,p_detail jsonb) returns jsonb
+drop function if exists public.pilot_record_decision(uuid,uuid,text,text,jsonb);
+create or replace function public.pilot_record_decision(p_user uuid,p_check uuid,p_kind text,p_answer text,p_detail jsonb,p_request uuid) returns jsonb
 language plpgsql security definer set search_path=public as $$
 declare last_action text; tool text; owned jsonb; already boolean := false; saved jsonb := coalesce(p_detail,'{}'::jsonb);
 begin
  -- Lock the check so two tabs answering at once are taken one after the other.
  perform 1 from pilot_checks where id=p_check and user_id=p_user for update;
  if not found then return jsonb_build_object('status','not_found'); end if;
+ if p_request is not null and exists(select 1 from pilot_decisions where check_id=p_check and request_key=p_request) then
+  return jsonb_build_object('status','recorded','replayed',true,'events',pilot_decision_events(p_user,p_check));
+ end if;
  if p_kind in ('plan','opinion','inventory') and exists(select 1 from pilot_decisions where check_id=p_check and kind=p_kind) then
   return jsonb_build_object('status','already_answered','events',pilot_decision_events(p_user,p_check));
  end if;
@@ -64,10 +72,10 @@ begin
   end if;
   saved := jsonb_build_object('tool',tool,'already_owned',already);
  end if;
- insert into pilot_decisions(check_id,user_id,kind,answer,detail) values(p_check,p_user,p_kind,p_answer,saved);
+ insert into pilot_decisions(check_id,user_id,kind,answer,detail,request_key) values(p_check,p_user,p_kind,p_answer,saved,p_request);
  return jsonb_build_object('status','recorded','events',pilot_decision_events(p_user,p_check));
 end $$;
 
-revoke all on function public.pilot_decision_events(uuid,uuid), public.pilot_record_decision(uuid,uuid,text,text,jsonb) from public,anon,authenticated;
-grant execute on function public.pilot_decision_events(uuid,uuid), public.pilot_record_decision(uuid,uuid,text,text,jsonb) to service_role;
+revoke all on function public.pilot_decision_events(uuid,uuid), public.pilot_record_decision(uuid,uuid,text,text,jsonb,uuid) from public,anon,authenticated;
+grant execute on function public.pilot_decision_events(uuid,uuid), public.pilot_record_decision(uuid,uuid,text,text,jsonb,uuid) to service_role;
 commit;

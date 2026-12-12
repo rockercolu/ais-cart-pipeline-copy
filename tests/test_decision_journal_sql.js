@@ -21,7 +21,7 @@ const CHECK='a1111111-1111-4111-8111-111111111111', CHECK2='a2222222-2222-4222-8
  const migration=fs.readFileSync('migrations/20261212090000_decision_journal.sql','utf8');
  await db.exec(migration);await db.exec(migration);
  ok('Decision Journal migration applies after the existing ones and is safe to run again',true);
- const save=(check,kind,answer,detail={},user=OWNER)=>row('select pilot_record_decision($1,$2,$3,$4,$5) as v',[user,check,kind,answer,JSON.stringify(detail)]).then(r=>r.v);
+ const save=(check,kind,answer,detail={},user=OWNER,key=null)=>row('select pilot_record_decision($1,$2,$3,$4,$5,$6) as v',[user,check,kind,answer,JSON.stringify(detail),key]).then(r=>r.v);
  for(const [id,user] of [[CHECK,OWNER],[CHECK2,OWNER],[THEIRS,OTHER]])
   await q('insert into pilot_checks(id,user_id,question,result) values($1,$2,$3,$4)',[id,user,'Should I buy?',JSON.stringify({verdict:{decision:'WAIT'},facts:{merchant:{status:'observed',value:'Domainly'}}})]);
 
@@ -40,8 +40,15 @@ const CHECK='a1111111-1111-4111-8111-111111111111', CHECK2='a2222222-2222-4222-8
  ok('"Not yet" does not allow adding to owned tools',(await save(CHECK,'inventory','added',{tool:'Domainly'})).status==='purchase_not_recorded');
  r=await save(CHECK,'action','not_yet');
  ok('"Not yet" can be answered again later, each as its own dated row',r.status==='recorded'&&r.events.filter(e=>e.kind==='action').length===2);
+ const KEY='d1111111-1111-4111-8111-111111111111';
+ r=await save(CHECK,'action','not_yet',{},OWNER,KEY);
+ const before=(await row('select count(*)::int n from pilot_decisions where check_id=$1',[CHECK])).n;
+ r=await save(CHECK,'action','not_yet',{},OWNER,KEY);
+ ok('A retried save with the same request key returns the saved answers and adds nothing',r.status==='recorded'&&r.replayed===true&&(await row('select count(*)::int n from pilot_decisions where check_id=$1',[CHECK])).n===before);
+ r=await save(CHECK,'plan','buy',{},OWNER,'d2222222-2222-4222-8222-222222222222');
+ ok('A new key does not get around the once-only rules',r.status==='already_answered');
  r=await save(CHECK,'action','bought');
- ok('A later "Yes, I bought it" is added without changing the earlier answers',r.status==='recorded'&&r.events.map(e=>e.answer).join()==='wait,still_deciding,not_yet,not_yet,bought');
+ ok('A later "Yes, I bought it" is added without changing the earlier answers',r.status==='recorded'&&r.events.map(e=>e.answer).join()==='wait,still_deciding,not_yet,not_yet,not_yet,bought');
  ok('After "bought", the follow-up is final',(await save(CHECK,'action','decided_not')).status==='already_answered');
  ok('Nothing was added to owned tools by the purchase answer alone',(await row('select count(*)::int n from pilot_inventory where user_id=$1',[OWNER])).n===0);
 
@@ -80,7 +87,7 @@ const CHECK='a1111111-1111-4111-8111-111111111111', CHECK2='a2222222-2222-4222-8
  ok('Row-level security: an account reads only its own journal',seen.length===1&&seen[0].check_id===THEIRS);
  await assert.rejects(()=>q('insert into pilot_decisions(check_id,user_id,kind,answer) values($1,$2,$3,$4)',[THEIRS,OTHER,'opinion','confirmed']));
  ok('Signed-in browsers cannot write journal rows directly',true);
- await assert.rejects(()=>q('select pilot_record_decision($1,$2,$3,$4,$5)',[OTHER,THEIRS,'opinion','confirmed','{}']));
+ await assert.rejects(()=>q('select pilot_record_decision($1,$2,$3,$4,$5,null)',[OTHER,THEIRS,'opinion','confirmed','{}']));
  ok('Signed-in browsers cannot call the journal function',true);
  await db.exec('reset role; set role anon;');
  await assert.rejects(()=>q('select * from pilot_decisions'));

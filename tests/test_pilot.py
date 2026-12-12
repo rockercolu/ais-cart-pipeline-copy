@@ -57,11 +57,13 @@ class Providers:
     if name=='pilot_record_decision':
      # The answer rules are tested against the real migration in test_decision_journal_sql.js.
      self.decision_calls.append(body);check_row=self.history.get(body['p_check'])
+     if body.get('p_request') and any(d.get('request_key')==body['p_request'] for d in self.decisions):
+      return {'status':'recorded','replayed':True,'events':[{k:v for k,v in d.items() if k not in ('user_id','request_key')} for d in self.decisions if d['check_id']==body['p_check']]}
      if not check_row or check_row['user_id']!=u:return {'status':'not_found'}
      if any(d['check_id']==body['p_check'] and d['kind']==body['p_kind'] for d in self.decisions) and body['p_kind']!='action':
       return {'status':'already_answered','events':[d for d in self.decisions if d['check_id']==body['p_check']]}
-     self.decisions.append({'check_id':body['p_check'],'user_id':u,'kind':body['p_kind'],'answer':body['p_answer'],'detail':body['p_detail'],'created_at':'2026-12-12T00:00:00Z'})
-     return {'status':'recorded','events':[{k:v for k,v in d.items() if k!='user_id'} for d in self.decisions if d['check_id']==body['p_check']]}
+     self.decisions.append({'check_id':body['p_check'],'user_id':u,'kind':body['p_kind'],'answer':body['p_answer'],'detail':body['p_detail'],'request_key':body.get('p_request'),'created_at':'2026-12-12T00:00:00Z'})
+     return {'status':'recorded','events':[{k:v for k,v in d.items() if k not in ('user_id','request_key')} for d in self.decisions if d['check_id']==body['p_check']]}
     if name=='pilot_set_inventory':
      current=self.inventory.get(u,{'tools':[],'revision':0})
      if current['revision']!=body['p_revision']:raise pilot.PilotError(409,'conflict','Inventory changed')
@@ -105,7 +107,7 @@ class Providers:
    if path=='/rest/v1/pilot_decisions':
     if self.decisions_fail:raise pilot.PilotError(503,'provider_unavailable','Down')
     wanted=q.get('check_id',[''])[0].removeprefix('in.(').removesuffix(')').split(',')
-    return [{k:v for k,v in d.items() if k!='user_id'} for d in self.decisions if d['user_id']==uid and d['check_id'] in wanted]
+    return [{k:v for k,v in d.items() if k not in ('user_id','request_key')} for d in self.decisions if d['user_id']==uid and d['check_id'] in wanted]
    if path=='/rest/v1/pilot_checks':
     rows=[v for v in self.history.values() if v['user_id']==uid and (not q.get('id') or 'eq.'+v['id'] in q['id'])]
     if method=='DELETE':
@@ -261,6 +263,12 @@ with patch.dict(os.environ,ENV,clear=True):
                   ({'kind':'inventory','answer':'added','detail':{'tool':'  '}},'an empty tool name'),({'kind':'plan','answer':'wait','detail':['not','an','object']},'details that are not an object')]:
    check('The journal refuses '+why+' before saving',call('decision','POST',{'checkId':rid,**bad})[0]==400)
   check('Refused answers never reach the database',len(provider.decision_calls)==n)
+  key=str(uuid.uuid4());rows=len(provider.decisions)
+  first=call('decision','POST',{'checkId':rid,'kind':'action','answer':'not_yet','requestKey':key})
+  again=call('decision','POST',{'checkId':rid,'kind':'action','answer':'not_yet','requestKey':key})
+  check('A retried answer with the same request key is passed through and saved once',first[0]==again[0]==200 and provider.decision_calls[-1]['p_request']==key and len(provider.decisions)==rows+1)
+  check('A request key must be a valid id',call('decision','POST',{'checkId':rid,'kind':'action','answer':'not_yet','requestKey':'retry-1'})[0]==400)
+  n=len(provider.decision_calls)
   check('A journal answer needs a valid check id',call('decision','POST',{'checkId':'nope','kind':'plan','answer':'buy'})[0]==400)
   status,_,data=call('decision','POST',{'checkId':rid,'kind':'action','answer':'bought','expectedUserId':OTHER})
   check('A journal answer for a different account than the cookie is refused before saving',status==409 and data['error']['code']=='account_changed' and len(provider.decision_calls)==n)
@@ -270,7 +278,7 @@ with patch.dict(os.environ,ENV,clear=True):
   check('Journal answers from another address are refused',call('decision','POST',{'checkId':rid,'kind':'plan','answer':'buy'},extra={'Origin':'https://preview.example.test'})[0]==403)
   check('Reading answers through the decision action is not allowed',call('decision')[0]==405)
   status,_,data=call('history')
-  check('History returns the journal answers for the saved checks',status==200 and [d['kind'] for d in data['decisions']]==['plan','opinion'] and all(d['check_id']==rid for d in data['decisions']))
+  check('History returns the journal answers for the saved checks',status==200 and [d['kind'] for d in data['decisions']]==['plan','opinion','action'] and all(d['check_id']==rid for d in data['decisions']))
   check('Another account sees no journal answers',call('history',who='other')[2]['decisions']==[])
   provider.decisions_fail=True;status,_,data=call('history');provider.decisions_fail=False
   check('If journal answers can\'t load (or the migration isn\'t applied), history still loads and the journal is hidden',status==200 and data['decisions'] is None and data['checks'])
