@@ -28,3 +28,5 @@ The pre-existing test fixtures needed a response for the new optional journal-li
 Earlier attempted pytest collection of standalone script-style suites hit their intentional `sys.exit`; those suites were then run individually with their documented commands, successfully. This is not counted as a product defect or a passing pytest collection.
 
 Not verified: hosted Supabase RLS sessions, concurrent clients, Vercel preview, browser visual acceptance, real payments/model calls or production rollout. Vincen's separate native Postgres claim is source-reported, not substituted for the skipped native test here.
+
+GitHub CI follow-up: the first pilot regression job passed, but the real Postgres payment job exposed a test-reset dependency: truncating saved checks omitted the new journal FK tables. The race harness now names the journal tables in its reset when present, preserving compatibility with pre-journal APP_DIRs. A local SQL regression executes that reset. The native payment CI rerun is tracked on PR #24; no payment invariants or negative controls were removed.

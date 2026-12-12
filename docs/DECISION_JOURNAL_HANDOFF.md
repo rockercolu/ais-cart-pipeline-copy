@@ -20,6 +20,7 @@ Purchase reporting and inventory addition are separate steps. Confirm Add writes
 - Expanded generic outcome labels and preserved successive actions without labeling each as a correction.
 - Added optional journal entry from the result, rather than requiring a trip through history.
 - Added executable PostgreSQL-engine tests and wired journal checks into CI.
+- Updated the isolated payment-race test reset to include new journal FK tables; the first full CI run caught this integration prerequisite.
 
 ## Attribution and disposition
 

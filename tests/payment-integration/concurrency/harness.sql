@@ -70,7 +70,13 @@ declare u1 constant uuid := '11111111-1111-4111-8111-111111111111'; u2 constant 
  fp constant text := repeat('a',64); resv constant uuid := 'aaaaaaaa-0000-4000-8000-000000000001';
  cr int; n int;
 begin
- truncate public.pilot_reversal_sources, public.pilot_accounts, public.pilot_inventory, public.pilot_checks, public.pilot_usage, public.pilot_orders;
+ -- Journal FKs join saved checks; reset the explicitly named dependent test
+ -- tables in the same statement. Keep compatibility with pre-journal APP_DIRs.
+ if to_regclass('public.journal_header') is not null then
+  execute 'truncate public.journal_purchase, public.journal_entry, public.journal_header, public.pilot_reversal_sources, public.pilot_accounts, public.pilot_inventory, public.pilot_checks, public.pilot_usage, public.pilot_orders';
+ else
+  truncate public.pilot_reversal_sources, public.pilot_accounts, public.pilot_inventory, public.pilot_checks, public.pilot_usage, public.pilot_orders;
+ end if;
  truncate harness.ctx, harness.plan;
  select clients into n from harness.scenario where scn = p_scn;
  -- Credits the account starts with. Scenarios 9 and 11 start with no account row at all.
