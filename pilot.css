@@ -30,3 +30,6 @@
 .tag.unknown{color:#6b7785;border:2px dashed #9aa5b1;background:#f4f6f8}
 .state-unknown{color:#6b7785;border:2px dashed #9aa5b1;border-radius:8px;padding:8px 10px;background:#f4f6f8}
 @media(max-width:720px){.outcomeGrid{grid-template-columns:1fr}}
+
+/* Claude readable thread, retaining OpenArt colour and symbol grammar. */
+.decisionThread{list-style:none;margin:12px 0;padding:0 0 0 16px;border-left:2px solid #d6dce2}.decisionThread li{margin:0 0 14px;padding-left:10px}.decisionThread .tag{white-space:normal}.decisionThread .hint{margin:5px 0}

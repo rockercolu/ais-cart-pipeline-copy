@@ -32,7 +32,7 @@ Purchase reporting and inventory addition are separate steps. Confirm Add writes
 | OpenArt storyboard | Color thread retained with text/symbols: advice blue, intention amber, action green, task violet, unknown grey. |
 | Figma exploration | Layout reference only; its complete prototype journeys were not verified here. |
 | Vincen integration package | Four original commits retained, then corrected by Zero. Old standalone Neon lab is not deployed. |
-| Claude Decision Thread HTML | Multiple actions, optional return and availability/capability distinction inform the synthesis. Its standalone tests are not evidence of backend integration. |
+| Claude Decision Thread HTML | Readable dated thread, explicit missing states, self-report wording and as-seen evidence labels adapted into the pilot. Multiple action events remain distinct. Her standalone rule checks are not backend verification; our tests run against the pilot implementation. |
 | Genspark | Transcript/context only. Locked generated endpoint artifacts were not inspected or represented as implemented. |
 | Manus | V2 practical returning note implemented by Lance/Zero: explicit task name, dated optional cue beneath the next verdict, no close-out obligation. Her credit-paused code build supplied no patch. See `MANUS_NOTE_INTEGRATION.md`. |
 

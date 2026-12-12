@@ -36,6 +36,7 @@ jobs:
       - run: python tests/test_service.py
       - run: node tests/test_page_journeys.js
       - run: node tests/test_owned_tools_hold.js
+      - run: node tests/test_journal_thread.js
       - run: node tests/test_pilot_page_account.js
       - run: node tests/test_pilot_signin.js
       - run: npm install --no-save --ignore-scripts

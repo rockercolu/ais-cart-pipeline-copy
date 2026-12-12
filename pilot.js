@@ -271,9 +271,24 @@ function renderJournalDetail(){
  const h=j.header||{}, c=j.current||{};
  const missing=h.missing_evidence;
  const missingHtml=missing==null?'<p class="state-unknown">Missing evidence: not recorded in the saved analysis.</p>':(Array.isArray(missing)&&missing.length?`<p>Missing evidence recorded in the saved analysis: ${missing.map(esc).join(', ')}</p>`:'<p class="state-unknown">Missing evidence: none recorded in the saved analysis.</p>');
- $('journalAdvice').innerHTML=`<p class="tag advice">● AisCart advice</p><p class="decision">${esc(h.verdict)}</p><h3>${esc(h.question)}</h3><p class="hint">Engine: ${esc(h.advice_engine||'not recorded')} · Prompt: ${esc(h.advice_prompt_version||'not recorded')} · Saved ${esc(new Date(h.created_at).toLocaleString())}</p>${missingHtml}<details><summary>Preserved advice snapshot</summary><pre>${esc(JSON.stringify(h.advice_snapshot,null,2))}</pre></details>`;
- renderIntention(c);renderPracticalNote(j);renderOutcome(c);renderPurchase(j);renderAudit(j);
+ $('journalAdvice').innerHTML=`<p class="tag advice">● AisCart advice</p><p class="decision">${esc(h.verdict)}</p><h3>${esc(h.question)}</h3><p class="hint">Engine: ${esc(h.advice_engine||'not recorded')} · Prompt: ${esc(h.advice_prompt_version||'not recorded')} · Saved ${esc(new Date(h.created_at).toLocaleString())}</p>${missingHtml}<p class="hint">Evidence retained with this check: prices and terms are as seen then, not verified current.</p><details><summary>Preserved advice snapshot</summary><pre>${esc(JSON.stringify(h.advice_snapshot,null,2))}</pre></details>`;
+ renderDecisionThread(j);renderIntention(c);renderPracticalNote(j);renderOutcome(c);renderPurchase(j);renderAudit(j);
 }
+// Claude walkthrough adaptation: readable evidence timeline; colours from OpenArt.
+function decisionThreadHtml(j){
+ const labels={intention:{plan_to_buy:'Planned to buy',try_owned:'Planned to try an owned tool',wait:'Planned to wait',not_sure:'Was not sure yet'},action:{bought_recommended:'Bought the recommended tool',used_owned:'Used an owned tool',bought_other:'Bought something else',postponed:'Postponed',took_action:'Reported another action',no_action:'Took no action',unknown:'Action unknown'},task_result:{success:'Task done',partly:'Task partly done',not_success:'Task not done',not_tried:'Task not tried yet',no_longer_needed:'Task no longer needed',unknown:'Task result unknown'}};
+ const styles={intention:['intention','◆'],action:['action','✓'],task_result:['task','▲']};
+ const entries=(j.entries||[]).filter(e=>styles[e.kind]);
+ const corrected=new Set((j.entries||[]).filter(e=>e.supersedes).map(e=>e.supersedes));
+ const stamp=value=>{const d=new Date(value||'');return Number.isNaN(d.getTime())?'Date not recorded':'Recorded '+d.toLocaleString();};
+ const c=j.current||{};
+ const missing=[];
+ if(c.intention_silent??!entries.some(e=>e.kind==='intention'))missing.push('Intention not recorded');
+ if(c.action_silent??!entries.some(e=>e.kind==='action'))missing.push('Action not recorded');
+ if(c.task_result_silent??!entries.some(e=>e.kind==='task_result'))missing.push('Task result not recorded');
+ return `<h3>Your decision thread</h3><p class="hint">Reports are dated when recorded. A plan is not an action; a purchase is not task success.</p><ol class="decisionThread"><li><span class="tag advice">● Original advice: ${esc(j.header?.verdict||'Not recorded')}</span><p class="hint">${esc(stamp(j.header?.created_at))}. Preserved as given, not a correctness score.</p></li>${entries.map(e=>`<li><span class="tag ${styles[e.kind][0]}">${styles[e.kind][1]} ${esc(labels[e.kind][e.value]||e.value||'Not recorded')}</span><p class="hint">${e.kind==='intention'?'Intention only':'Reported by you'} · ${esc(stamp(e.created_at))}${corrected.has(e.id)?' · Later revised; original kept':''}</p></li>`).join('')}${missing.map(text=>`<li><span class="tag unknown">? ${text}</span></li>`).join('')}</ol>`;
+}
+function renderDecisionThread(j){$('journalThread').innerHTML=decisionThreadHtml(j);}
 // Manus V2: carry one voluntary, dated note; never infer availability or close-out.
 function practicalNote(j){return (j.entries||[]).filter(e=>e.kind==='note'&&e.payload?.purpose==='practical_return').at(-1);}
 function renderPracticalNote(j){
@@ -324,7 +339,7 @@ function renderPurchase(j){
  const name=latest?.tool_name||suggestedToolName(j);
  const status=latest?`<p class="hint">Latest report: ${esc(latest.status)}${latest.resolved_at?' · '+esc(new Date(latest.resolved_at).toLocaleString()):''}</p>`:'';
  const actions=latest&&latest.status==='reported'?`<div class="buttons"><button type="button" id="confirmPurchase">Confirm Add</button><button type="button" class="secondary" id="declinePurchase">Not now</button></div>`:`<div class="buttons"><button type="button" id="reportPurchase">Report purchase</button></div>`;
- $('purchasePanel').innerHTML=`<h3>Purchase report <span class="tag action">✓ Green confirmed action</span></h3><p class="hint">This is a separate step. Reporting does not add anything to your inventory; only Confirm Add does.</p><label>Tool name<input id="purchaseTool" maxlength="60" value="${esc(name)}"></label>${status}${actions}`;
+ $('purchasePanel').innerHTML=`<h3>Purchase report <span class="tag action">✓ Green reported action</span></h3><p class="hint">This is a separate step. Reporting does not add anything to your inventory; only Confirm Add does.</p><label>Tool name<input id="purchaseTool" maxlength="60" value="${esc(name)}"></label>${status}${actions}`;
  if($('reportPurchase'))$('reportPurchase').onclick=()=>reportPurchase();
  if($('confirmPurchase'))$('confirmPurchase').onclick=()=>confirmPurchase(latest);
  if($('declinePurchase'))$('declinePurchase').onclick=()=>declinePurchase(latest);
