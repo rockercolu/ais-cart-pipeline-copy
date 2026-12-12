@@ -106,4 +106,51 @@ assert.deepEqual(req('inventory',null,{tool:' Domainly '}),{kind:'inventory',ans
 context.b=fakeBox('plan',null);assert.equal(run('journalRequest(b,"plan")'),null,'nothing is sent without a choice');
 context.b=fakeBox('inventory',null,{tool:'  '});assert.equal(run('journalRequest(b,"inventory")'),null,'no empty tool name');
 
+// Saving one question redraws the journal; unsaved answers in the other questions must survive (Zero's finding).
+// A minimal element tree with just the selectors the draft functions use.
+function el(tag,attrs={},children=[]){
+ const node={tagName:tag,attrs:{...attrs},children,value:attrs.value??'',checked:!!attrs.checked,hidden:!!attrs.hidden,disabled:!!attrs.disabled,type:attrs.type||'',
+  get dataset(){const d={};for(const [k,v] of Object.entries(this.attrs))if(k.startsWith('data-'))d[k.slice(5).replace(/-(\w)/g,(_,c)=>c.toUpperCase())]=v;return d;},
+  setAttribute(k,v){this.attrs[k]=String(v);},
+  querySelectorAll(sel){const out=[];const m=/^(\w+)?(?:\[([\w-]+)(?:="([^"]*)")?\])?$/.exec(sel);
+   const walk=n=>{for(const c of n.children){if((!m[1]||c.tagName===m[1])&&(!m[2]||(m[2] in c.attrs&&(m[3]===undefined||c.attrs[m[2]]===m[3]))))out.push(c);walk(c);}};walk(this);return out;},
+  querySelector(sel){return this.querySelectorAll(sel)[0]||null;}};
+ return node;
+}
+function tree(){
+ return el('div',{},[
+  el('fieldset',{'data-question':'plan'},[
+   el('button',{'data-choice':'plan','data-answer':'wait','aria-pressed':'false'}),el('button',{'data-choice':'plan','data-answer':'buy','aria-pressed':'false'}),
+   el('div',{'data-follow':'wait',hidden:true},[el('input',{type:'checkbox','data-field':'evidence',value:'Show the total'}),el('input',{type:'checkbox','data-field':'evidence',value:'Show the renewal'}),el('textarea',{'data-field':'note'})]),
+   el('div',{'data-follow':'look_elsewhere',hidden:true},[el('input',{'data-field':'considering'})]),
+   el('button',{'data-save':'plan',disabled:true})]),
+  el('fieldset',{'data-question':'opinion'},[el('button',{'data-choice':'opinion','data-answer':'confirmed','aria-pressed':'false'}),el('button',{'data-save':'opinion',disabled:true})])]);
+}
+const before=tree();
+const planSet=before.querySelector('fieldset[data-question="plan"]');
+planSet.querySelectorAll('[data-choice]')[0].setAttribute('aria-pressed','true');planSet.querySelector('[data-follow="wait"]').hidden=false;
+planSet.querySelectorAll('[data-field]')[1].checked=true;planSet.querySelector('[data-field="note"]').value='Ask support first';
+before.querySelector('fieldset[data-question="opinion"]').querySelector('[data-choice]').setAttribute('aria-pressed','true');
+context.box=before;const draft=run('journalDraft(box)');
+assert.deepEqual(JSON.parse(JSON.stringify(draft)),{plan:{answer:'wait',fields:{evidence:['Show the renewal'],note:'Ask support first',considering:''}},opinion:{answer:'confirmed',fields:{}}});
+// After the opinion is saved, only the plan question is redrawn as unsaved.
+const after=el('div',{},[tree().children[0]]);
+context.box=after;context.d=draft;run('applyJournalDraft(box,d)');
+const plan2=after.querySelector('fieldset[data-question="plan"]');
+assert.equal(plan2.querySelector('[aria-pressed="true"]')?.dataset.answer,'wait','unsaved plan choice kept');
+assert.equal(plan2.querySelector('[data-follow="wait"]').hidden,false,'its follow-up stays open');
+assert.equal(plan2.querySelector('[data-follow="look_elsewhere"]').hidden,true);
+assert.deepEqual(plan2.querySelectorAll('[data-field]').filter(x=>x.type==='checkbox').map(x=>x.checked),[false,true],'chosen WAIT evidence kept');
+assert.equal(plan2.querySelector('[data-field="note"]').value,'Ask support first','typed note kept');
+assert.equal(plan2.querySelector('[data-save]').disabled,false,'save stays available');
+// Other order: after the plan is saved, the unsaved opinion survives.
+const after2=el('div',{},[tree().children[1]]);context.box=after2;run('applyJournalDraft(box,d)');
+assert.equal(after2.querySelector('[aria-pressed="true"]')?.dataset.answer,'confirmed','unsaved opinion kept');
+assert.equal(after2.querySelector('[data-save]').disabled,false);
+// An empty draft changes nothing.
+const fresh=tree();context.box=fresh;context.d={};run('applyJournalDraft(box,d)');
+assert.equal(fresh.querySelector('[aria-pressed="true"]'),null);assert.equal(fresh.querySelector('[data-save]').disabled,true);
+assert.match(script,/const draft=box\.dataset\.check===checkId\?journalDraft\(box\):\{\};/,'drafts are kept only for the same check');
+assert.match(script,/applyJournalDraft\(box,draft\);/,'every redraw restores the draft');
+
 console.log('Decision Journal page: approved wording, question timing, evidence from WAIT, escaping and exact answers passed');

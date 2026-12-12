@@ -245,10 +245,45 @@ function journalRequest(box,question){
  return {kind:question,answer,detail};
 }
 const journalKeys={};
+// Saving one question redraws the journal. Keep what was chosen or typed in the questions not yet saved, for the
+// same check only, so an unsaved answer is never wiped and mistaken for a skipped question.
+function journalDraft(box){
+ const draft={};
+ box.querySelectorAll('fieldset[data-question]').forEach(set=>{
+  const fields={};
+  set.querySelectorAll('[data-field]').forEach(el=>{
+   if(el.type==='checkbox'){(fields[el.dataset.field]=fields[el.dataset.field]||[]);if(el.checked)fields[el.dataset.field].push(el.value);}
+   else fields[el.dataset.field]=el.value;
+  });
+  draft[set.dataset.question]={answer:set.querySelector('[aria-pressed="true"]')?.dataset.answer||'',fields};
+ });
+ return draft;
+}
+function applyJournalDraft(box,draft){
+ box.querySelectorAll('fieldset[data-question]').forEach(set=>{
+  const saved=draft[set.dataset.question];if(!saved)return;
+  if(saved.answer){
+   const button=[...set.querySelectorAll('[data-choice]')].find(b=>b.dataset.answer===saved.answer);
+   if(button){
+    set.querySelectorAll('[data-choice]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
+    set.querySelectorAll('[data-follow]').forEach(area=>area.hidden=area.dataset.follow!==saved.answer);
+    const save=set.querySelector('[data-save]');if(save)save.disabled=false;
+   }
+  }
+  set.querySelectorAll('[data-field]').forEach(el=>{
+   const value=saved.fields[el.dataset.field];if(value===undefined)return;
+   if(el.type==='checkbox')el.checked=Array.isArray(value)&&value.includes(el.value);
+   else el.value=value;
+  });
+ });
+}
 function mountJournal(){
  const box=$('journal');if(!box||!currentJournal)return;
  const {checkId,result,opts}=currentJournal;
+ const draft=box.dataset.check===checkId?journalDraft(box):{};
+ box.dataset.check=checkId;
  box.innerHTML=decisionEvents?journalHtml(checkId,result,decisionEvents[checkId]||[],opts):'';
+ applyJournalDraft(box,draft);
  box.querySelectorAll('[data-choice]').forEach(button=>button.onclick=()=>{
   const set=button.closest('fieldset');
   set.querySelectorAll('[data-choice]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
