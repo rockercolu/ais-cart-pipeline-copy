@@ -375,7 +375,7 @@ def reversal_list(route,charge):
     raise PilotError(503,'provider_unavailable','The payment sources could not be read completely.')
 
 
-DECISION_ANSWERS={'plan':('wait','look_elsewhere','use_owned','buy'),'opinion':('changed_mind','confirmed','still_deciding'),
+DECISION_ANSWERS={'plan':('wait','look_elsewhere','use_owned','buy'),'opinion':('changed_mind','changed_terms','confirmed','still_deciding'),
                   'action':('bought','not_yet','decided_not'),'inventory':('added',)}
 
 
@@ -418,7 +418,8 @@ def record_decision(uid,body):
     status=(saved or {}).get('status')
     if status=='recorded':return {'checkId':check_id,'events':saved.get('events') or []}
     if status=='not_found':raise PilotError(404,'check_not_found','That saved check isn’t in your history any more. Refresh your account.')
-    if status=='already_answered':raise PilotError(409,'already_answered','This question already has a saved answer. Refresh to see it.')
+    if status=='already_answered':raise PilotError(409,'already_answered','This question already had a saved answer, so this change wasn’t saved. The saved answer is shown now.')
+    if status=='request_changed':raise PilotError(409,'already_answered','Your first answer was saved before you changed it, so the change wasn’t saved. The saved answer is shown now.')
     if status=='purchase_not_recorded':raise PilotError(409,'purchase_not_recorded','Record that you bought it before adding it to your tools.')
     if status=='inventory_full':raise PilotError(409,'inventory_full','Your tool list already has 30 tools. Remove one, then try again.')
     raise PilotError(503,'pilot_unavailable','Your answer couldn’t be saved right now. Try again in a moment.')

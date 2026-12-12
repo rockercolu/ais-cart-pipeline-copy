@@ -18,7 +18,7 @@ const text=s=>s.replace(/<[^>]+>/g,' ').replace(/\s+/g,' ');
 // Right after the result: plan and opinion, never the follow-up.
 let out=html(wait,[]);
 for(const label of ['What do you plan to do next?','Wait for more information','Look at other options','Use something I already own','Buy it',
- 'What would help you decide?','What are you considering? (optional)','Did this second opinion change your mind?','Yes, it changed my mind','No, it confirmed my decision','I’m still deciding','Skip any question and nothing is saved'])
+ 'What would help you decide?','What are you considering? (optional)','Did this second opinion change your mind?','Yes, it changed my mind','It changed how I’ll buy it (plan, billing period or amount)','No, it confirmed my decision','I’m still deciding','Skip any question and nothing is saved'])
  assert.ok(text(out).includes(label),'shows: '+label);
 assert.doesNotMatch(out,/Did you buy/,'no follow-up right after a check');
 assert.doesNotMatch(out,/owned tools\?/,'no inventory question right after a check');
@@ -152,5 +152,7 @@ const fresh=tree();context.box=fresh;context.d={};run('applyJournalDraft(box,d)'
 assert.equal(fresh.querySelector('[aria-pressed="true"]'),null);assert.equal(fresh.querySelector('[data-save]').disabled,true);
 assert.match(script,/const draft=box\.dataset\.check===checkId\?journalDraft\(box\):\{\};/,'drafts are kept only for the same check');
 assert.match(script,/applyJournalDraft\(box,draft\);/,'every redraw restores the draft');
+assert.match(script,/const keyFor=checkId\+':'\+JSON\.stringify\(request\);/,'an edited answer gets its own request key');
+assert.match(text(html(wait,[{check_id:ID,kind:'opinion',answer:'changed_terms',created_at:'2026-12-12T08:00:00Z'}])),/It changed how I’ll buy it \(plan, billing period or amount\)/,'a saved fourth answer reads back in words');
 
 console.log('Decision Journal page: approved wording, question timing, evidence from WAIT, escaping and exact answers passed');

@@ -282,6 +282,10 @@ with patch.dict(os.environ,ENV,clear=True):
   check('Another account sees no journal answers',call('history',who='other')[2]['decisions']==[])
   provider.decisions_fail=True;status,_,data=call('history');provider.decisions_fail=False
   check('If journal answers can\'t load (or the migration isn\'t applied), history still loads and the journal is hidden',status==200 and data['decisions'] is None and data['checks'])
+  with patch.object(pilot,'rpc',return_value={'status':'request_changed','events':[]}):
+   status,_,data=call('decision','POST',{'checkId':rid,'kind':'plan','answer':'wait','detail':{'note':'edited'},'requestKey':str(uuid.uuid4())})
+  check('An edited answer under a reused request key is reported, not shown as saved',status==409 and data['error']['code']=='already_answered' and 'change wasn’t saved' in data['error']['message'])
+  check('The fourth opinion answer is accepted',call('decision','POST',{'checkId':rid,'kind':'opinion','answer':'changed_terms'})[0] in (200,409) and provider.decision_calls[-1]['p_answer']=='changed_terms')
   for code,status_name,want in [('purchase_not_recorded','purchase_not_recorded',409),('inventory_full','inventory_full',409)]:
    with patch.object(pilot,'rpc',return_value={'status':status_name}):
     status,_,data=call('decision','POST',{'checkId':rid,'kind':'inventory','answer':'added','detail':{'tool':'Cartwheel'}})

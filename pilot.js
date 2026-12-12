@@ -171,7 +171,7 @@ function nextSteps(result){
 // the plan and the opinion right after the result; the follow-up and the inventory confirmation later, when the
 // check is opened from history. Skipping a question saves nothing.
 const PLAN_OPTIONS=[['wait','Wait for more information'],['look_elsewhere','Look at other options'],['use_owned','Use something I already own'],['buy','Buy it']];
-const OPINION_OPTIONS=[['changed_mind','Yes, it changed my mind'],['confirmed','No, it confirmed my decision'],['still_deciding','I’m still deciding']];
+const OPINION_OPTIONS=[['changed_mind','Yes, it changed my mind'],['changed_terms','It changed how I’ll buy it (plan, billing period or amount)'],['confirmed','No, it confirmed my decision'],['still_deciding','I’m still deciding']];
 const ACTION_OPTIONS=[['bought','Yes, I bought it'],['not_yet','Not yet'],['decided_not','No, I decided not to']];
 const optionLabel=(options,answer)=>(options.find(o=>o[0]===answer)||[answer,answer])[1];
 function groupDecisions(rows){
@@ -295,8 +295,9 @@ function mountJournal(){
   const request=journalRequest(box,button.dataset.save);const status=box.querySelector('[data-journal-status]');
   if(!request){status.textContent=button.dataset.save==='inventory'?'Enter a tool name first.':'Choose an answer first.';return;}
   const uid=account?.user?.id,run=renderRun;button.disabled=true;
-  // One key per answer until it saves, so a retry after a lost response can't save it twice.
-  const keyFor=checkId+':'+request.kind+':'+request.answer;
+  // One key per exact answer until it saves, so a retry after a lost response can't save it twice. An edited answer
+  // (a changed note, say) gets a new key: it is a different answer, not a retry of the first.
+  const keyFor=checkId+':'+JSON.stringify(request);
   const requestKey=journalKeys[keyFor]||(journalKeys[keyFor]=crypto.randomUUID());
   try{
    const saved=await api('decision','POST',{checkId,...request,requestKey,expectedUserId:uid});
