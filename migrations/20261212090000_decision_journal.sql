@@ -1,0 +1,73 @@
+-- Decision Journal (manual version): what someone planned after a check, whether it changed their mind, what they
+-- later did, and whether they added the purchase to their owned tools. Apply after 004. Safe to run again.
+-- Each answer is its own dated row next to the saved check, so a later answer never overwrites an earlier one.
+-- A question that is skipped leaves no row. Deleting a saved check deletes its journal rows.
+begin;
+create table if not exists public.pilot_decisions (
+ id bigint generated always as identity primary key,
+ check_id uuid not null references public.pilot_checks(id) on delete cascade,
+ user_id uuid not null references auth.users(id) on delete cascade,
+ kind text not null check (kind in ('plan','opinion','action','inventory')),
+ answer text not null,
+ detail jsonb not null default '{}'::jsonb check (jsonb_typeof(detail)='object' and pg_column_size(detail)<8000),
+ created_at timestamptz not null default now(),
+ constraint pilot_decisions_answer check (
+  (kind='plan' and answer in ('wait','look_elsewhere','use_owned','buy')) or
+  (kind='opinion' and answer in ('changed_mind','confirmed','still_deciding')) or
+  (kind='action' and answer in ('bought','not_yet','decided_not')) or
+  (kind='inventory' and answer='added'))
+);
+-- The plan, the opinion and the inventory confirmation are answered once per check. The follow-up can be
+-- answered "Not yet" more than once before a final "bought" or "decided not to".
+create unique index if not exists pilot_decisions_once on public.pilot_decisions(check_id,kind) where kind in ('plan','opinion','inventory');
+create index if not exists pilot_decisions_by_check on public.pilot_decisions(check_id,id);
+alter table public.pilot_decisions enable row level security;
+drop policy if exists decisions_owner_read on public.pilot_decisions;
+create policy decisions_owner_read on public.pilot_decisions for select to authenticated using(user_id=auth.uid());
+revoke all on public.pilot_decisions from public,anon,authenticated;
+grant select on public.pilot_decisions to authenticated;
+grant all on public.pilot_decisions to service_role;
+
+create or replace function public.pilot_decision_events(p_user uuid,p_check uuid) returns jsonb
+language sql stable security definer set search_path=public as $$
+ select coalesce(jsonb_agg(jsonb_build_object('check_id',check_id,'kind',kind,'answer',answer,'detail',detail,'created_at',created_at) order by id),'[]'::jsonb)
+ from pilot_decisions where check_id=p_check and user_id=p_user
+$$;
+
+create or replace function public.pilot_record_decision(p_user uuid,p_check uuid,p_kind text,p_answer text,p_detail jsonb) returns jsonb
+language plpgsql security definer set search_path=public as $$
+declare last_action text; tool text; owned jsonb; already boolean := false; saved jsonb := coalesce(p_detail,'{}'::jsonb);
+begin
+ -- Lock the check so two tabs answering at once are taken one after the other.
+ perform 1 from pilot_checks where id=p_check and user_id=p_user for update;
+ if not found then return jsonb_build_object('status','not_found'); end if;
+ if p_kind in ('plan','opinion','inventory') and exists(select 1 from pilot_decisions where check_id=p_check and kind=p_kind) then
+  return jsonb_build_object('status','already_answered','events',pilot_decision_events(p_user,p_check));
+ end if;
+ select answer into last_action from pilot_decisions where check_id=p_check and kind='action' order by id desc limit 1;
+ if p_kind='action' and last_action in ('bought','decided_not') then
+  return jsonb_build_object('status','already_answered','events',pilot_decision_events(p_user,p_check));
+ end if;
+ if p_kind='inventory' then
+  if last_action is distinct from 'bought' then return jsonb_build_object('status','purchase_not_recorded'); end if;
+  tool := btrim(coalesce(p_detail->>'tool',''));
+  if length(tool) not between 1 and 60 then raise exception 'Invalid tool name'; end if;
+  select tools into owned from pilot_inventory where user_id=p_user for update;
+  if owned is null then
+   insert into pilot_inventory(user_id,tools) values(p_user,jsonb_build_array(tool));
+  else
+   already := exists(select 1 from jsonb_array_elements_text(owned) t where lower(t)=lower(tool));
+   if not already then
+    if jsonb_array_length(owned)>=30 then return jsonb_build_object('status','inventory_full'); end if;
+    update pilot_inventory set tools=owned||jsonb_build_array(tool),revision=revision+1,updated_at=now() where user_id=p_user;
+   end if;
+  end if;
+  saved := jsonb_build_object('tool',tool,'already_owned',already);
+ end if;
+ insert into pilot_decisions(check_id,user_id,kind,answer,detail) values(p_check,p_user,p_kind,p_answer,saved);
+ return jsonb_build_object('status','recorded','events',pilot_decision_events(p_user,p_check));
+end $$;
+
+revoke all on function public.pilot_decision_events(uuid,uuid), public.pilot_record_decision(uuid,uuid,text,text,jsonb) from public,anon,authenticated;
+grant execute on function public.pilot_decision_events(uuid,uuid), public.pilot_record_decision(uuid,uuid,text,text,jsonb) to service_role;
+commit;

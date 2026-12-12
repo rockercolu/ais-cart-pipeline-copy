@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const script = fs.readFileSync('pilot.js','utf8');
 const context = vm.createContext({});
 vm.runInContext(script.slice(script.indexOf('const esc='),script.indexOf('let setup=')) +
-  script.slice(script.indexOf('function readableFact('),script.indexOf('function render(result)')),context);
+  script.slice(script.indexOf('function readableFact('),script.indexOf('function render(result,')),context);
 const f = value => ({status:'observed',value,evidence:value});
 const full = {verdict:{decision:'WAIT'},facts:{line_items:[{name:f('Starter'),line_total:f('$40'),term:f('per month, billed annually')}],total_due_now:{status:'unknown',value:null}}};
 context.result=full;
