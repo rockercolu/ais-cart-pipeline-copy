@@ -151,7 +151,7 @@ def handle(method,action,headers,raw):
                 'checkoutSetupChecks':{'accountSettingsPresent':all(c[k] for k in account_keys),'stripeTestKeyFormat':c['STRIPE_SECRET_KEY'].startswith('sk_test_') and len(c['STRIPE_SECRET_KEY'])>12,'webhookSecretFormat':c['STRIPE_WEBHOOK_SECRET'].startswith('whsec_') and len(c['STRIPE_WEBHOOK_SECRET'])>12},
                 'missing':[k for k,v in c.items() if not v]})
         if action=='webhook' and method=='POST':return response(200,webhook(headers,raw))
-        allowed={'signup':{'POST'},'login':{'POST'},'reset':{'POST'},'new_password':{'POST'},'logout':{'POST'},'session':{'GET'},'inventory':{'GET','PUT'},'history':{'GET','DELETE'},'credits':{'GET'},'checkout':{'POST'},'analyze':{'POST'},'ad':{'POST'}}
+        allowed={'signup':{'POST'},'login':{'POST'},'reset':{'POST'},'new_password':{'POST'},'logout':{'POST'},'session':{'GET'},'inventory':{'GET','PUT'},'history':{'GET','DELETE'},'decision':{'POST'},'credits':{'GET'},'checkout':{'POST'},'analyze':{'POST'},'ad':{'POST'}}
         if action not in allowed or method not in allowed[action]:raise PilotError(405,'method_not_allowed','That action or method is not supported.')
         if method!='GET':verify_origin(headers)
         try:body=json.loads(raw or b'{}')
@@ -247,7 +247,16 @@ def handle(method,action,headers,raw):
                 record=valid_id(body.get('id'))
                 sb('/rest/v1/pilot_checks?id=eq.'+record+'&user_id=eq.'+uid,'DELETE',token=token,prefer='return=representation')
                 return response(200,{'deleted':True})
-            return response(200,{'checks':sb('/rest/v1/pilot_checks?user_id=eq.'+uid+'&select=id,question,result,created_at&order=created_at.desc&limit=30',token=token),'userId':uid})
+            checks=sb('/rest/v1/pilot_checks?user_id=eq.'+uid+'&select=id,question,result,created_at&order=created_at.desc&limit=30',token=token)
+            # Decision Journal answers are extra detail: if they can't load (or the migration isn't applied yet),
+            # history still loads and the page hides the journal.
+            decisions=[]
+            if checks:
+                try:decisions=sb('/rest/v1/pilot_decisions?user_id=eq.'+uid+'&check_id=in.('+','.join(c['id'] for c in checks)+')&select=check_id,kind,answer,detail,created_at&order=id.asc&limit=1000',token=token)
+                except PilotError:decisions=None
+            return response(200,{'checks':checks,'decisions':decisions,'userId':uid})
+        if action=='decision':
+            return response(200,{**record_decision(uid,body),'userId':uid})
         if action=='credits':
             # Every change to this account's balance, newest first (migration 004), so the balance can be explained.
             return response(200,{'events':rpc('pilot_credit_history',{'p_user':uid,'p_limit':50}) or [],'userId':uid})
@@ -364,6 +373,56 @@ def reversal_list(route,charge):
         if not isinstance(next_cursor,str) or not next_cursor or next_cursor==cursor:break
         cursor=next_cursor
     raise PilotError(503,'provider_unavailable','The payment sources could not be read completely.')
+
+
+DECISION_ANSWERS={'plan':('wait','look_elsewhere','use_owned','buy'),'opinion':('changed_mind','changed_terms','confirmed','still_deciding'),
+                  'action':('bought','not_yet','decided_not'),'inventory':('added',)}
+
+
+def _text(value,limit,code,message,required=False):
+    if value is None and not required:return ''
+    if not isinstance(value,str) or len(value)>limit or (required and not value.strip()):raise PilotError(400,code,message)
+    return value.strip()
+
+
+def decision_detail(kind,answer,detail):
+    """Keep only the fields each answer can carry, with bounded sizes. Anything else is dropped."""
+    if detail is None:detail={}
+    if not isinstance(detail,dict):raise PilotError(400,'invalid_decision','Send the answer details as an object.')
+    if kind=='plan' and answer=='wait':
+        evidence=detail.get('evidence') or []
+        if not isinstance(evidence,list) or len(evidence)>10:raise PilotError(400,'invalid_decision','Choose up to 10 items that would help you decide.')
+        picked=[_text(x,200,'invalid_decision','Each item can be up to 200 characters.',True) for x in evidence]
+        out={'evidence':list(dict.fromkeys(picked))}
+        note=_text(detail.get('note'),500,'invalid_decision','Keep the note to 500 characters.')
+        return {**out,**({'note':note} if note else {})}
+    if kind=='plan' and answer=='look_elsewhere':
+        considering=_text(detail.get('considering'),200,'invalid_decision','Keep what you are considering to 200 characters.')
+        return {'considering':considering} if considering else {}
+    if kind=='plan' and answer=='use_owned':
+        tool=_text(detail.get('tool'),60,'invalid_decision','Use a tool name of up to 60 characters.')
+        return {'tool':tool} if tool else {}
+    if kind=='inventory':
+        return {'tool':_text(detail.get('tool'),60,'invalid_tool','Use a tool name of 1–60 characters.',True)}
+    return {}
+
+
+def record_decision(uid,body):
+    check_id=valid_id(body.get('checkId'))
+    kind=body.get('kind');answer=body.get('answer')
+    if kind not in DECISION_ANSWERS or answer not in DECISION_ANSWERS[kind]:
+        raise PilotError(400,'invalid_decision','That answer isn’t one of the options.')
+    # The page sends one key per save; a retry with the same key returns the saved answer instead of adding another.
+    request_key=valid_id(body.get('requestKey')) if body.get('requestKey') is not None else None
+    saved=rpc('pilot_record_decision',{'p_user':uid,'p_check':check_id,'p_kind':kind,'p_answer':answer,'p_detail':decision_detail(kind,answer,body.get('detail')),'p_request':request_key})
+    status=(saved or {}).get('status')
+    if status=='recorded':return {'checkId':check_id,'events':saved.get('events') or []}
+    if status=='not_found':raise PilotError(404,'check_not_found','That saved check isn’t in your history any more. Refresh your account.')
+    if status=='already_answered':raise PilotError(409,'already_answered','This question already had a saved answer, so this change wasn’t saved. The saved answer is shown now.')
+    if status=='request_changed':raise PilotError(409,'already_answered','Your first answer was saved before you changed it, so the change wasn’t saved. The saved answer is shown now.')
+    if status=='purchase_not_recorded':raise PilotError(409,'purchase_not_recorded','Record that you bought it before adding it to your tools.')
+    if status=='inventory_full':raise PilotError(409,'inventory_full','Your tool list already has 30 tools. Remove one, then try again.')
+    raise PilotError(503,'pilot_unavailable','Your answer couldn’t be saved right now. Try again in a moment.')
 
 
 def run_check(uid,body):

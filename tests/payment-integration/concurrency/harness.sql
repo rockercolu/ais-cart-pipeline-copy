@@ -70,7 +70,8 @@ declare u1 constant uuid := '11111111-1111-4111-8111-111111111111'; u2 constant 
  fp constant text := repeat('a',64); resv constant uuid := 'aaaaaaaa-0000-4000-8000-000000000001';
  cr int; n int;
 begin
- truncate public.pilot_reversal_sources, public.pilot_accounts, public.pilot_inventory, public.pilot_checks, public.pilot_usage, public.pilot_orders;
+ -- cascade: later migrations add tables that reference these (for example the Decision Journal on saved checks).
+ truncate public.pilot_reversal_sources, public.pilot_accounts, public.pilot_inventory, public.pilot_checks, public.pilot_usage, public.pilot_orders cascade;
  truncate harness.ctx, harness.plan;
  select clients into n from harness.scenario where scn = p_scn;
  -- Credits the account starts with. Scenarios 9 and 11 start with no account row at all.

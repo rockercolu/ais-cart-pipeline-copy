@@ -17,6 +17,7 @@ class Providers:
   self.charges={};self.disputes={};self.reversals=[]
   self.recovered=[];self.recover_fails=False;self.passwords={};self.password_rejected=False
   self.calls=[];self.users={OWNER:'owner@example.test',OTHER:'other@example.test'};self.balances={};self.inventory={};self.history={};self.orders={};self.usage={};self.sessions={};self.keys={};self.ad_user={};self.ad_daily=0
+  self.decisions=[];self.decision_calls=[];self.decisions_fail=False
  def __call__(self,method,url,headers,body=None,form=False):
   self.calls.append((method,url,body));path=urlparse(url).path;q=parse_qs(urlparse(url).query)
   if url.startswith(ENV['SUPABASE_URL']):
@@ -53,6 +54,16 @@ class Providers:
      self.ad_daily+=1
      if self.ad_daily>body['p_daily_limit']:return {'allowed':False,'scope':'daily','calls':self.ad_daily,'limit':body['p_daily_limit']}
      return {'allowed':True,'calls':self.ad_user[u],'limit':body['p_hourly_limit']}
+    if name=='pilot_record_decision':
+     # The answer rules are tested against the real migration in test_decision_journal_sql.js.
+     self.decision_calls.append(body);check_row=self.history.get(body['p_check'])
+     if body.get('p_request') and any(d.get('request_key')==body['p_request'] for d in self.decisions):
+      return {'status':'recorded','replayed':True,'events':[{k:v for k,v in d.items() if k not in ('user_id','request_key')} for d in self.decisions if d['check_id']==body['p_check']]}
+     if not check_row or check_row['user_id']!=u:return {'status':'not_found'}
+     if any(d['check_id']==body['p_check'] and d['kind']==body['p_kind'] for d in self.decisions) and body['p_kind']!='action':
+      return {'status':'already_answered','events':[d for d in self.decisions if d['check_id']==body['p_check']]}
+     self.decisions.append({'check_id':body['p_check'],'user_id':u,'kind':body['p_kind'],'answer':body['p_answer'],'detail':body['p_detail'],'request_key':body.get('p_request'),'created_at':'2026-12-12T00:00:00Z'})
+     return {'status':'recorded','events':[{k:v for k,v in d.items() if k not in ('user_id','request_key')} for d in self.decisions if d['check_id']==body['p_check']]}
     if name=='pilot_set_inventory':
      current=self.inventory.get(u,{'tools':[],'revision':0})
      if current['revision']!=body['p_revision']:raise pilot.PilotError(409,'conflict','Inventory changed')
@@ -93,6 +104,10 @@ class Providers:
      assert auth=='service-test';self.balances.setdefault(body['user_id'],0);return []
     return [{'credits':self.balances.get(uid,0)}]
    if path=='/rest/v1/pilot_inventory':return [self.inventory[uid]] if uid in self.inventory else []
+   if path=='/rest/v1/pilot_decisions':
+    if self.decisions_fail:raise pilot.PilotError(503,'provider_unavailable','Down')
+    wanted=q.get('check_id',[''])[0].removeprefix('in.(').removesuffix(')').split(',')
+    return [{k:v for k,v in d.items() if k not in ('user_id','request_key')} for d in self.decisions if d['user_id']==uid and d['check_id'] in wanted]
    if path=='/rest/v1/pilot_checks':
     rows=[v for v in self.history.values() if v['user_id']==uid and (not q.get('id') or 'eq.'+v['id'] in q['id'])]
     if method=='DELETE':
@@ -233,6 +248,50 @@ with patch.dict(os.environ,ENV,clear=True):
   from aiscart.meta import MetaClient
   with patch('aiscart.meta.client_from_env',return_value=MetaClient('test-key')),patch('aiscart.meta.urllib.request.urlopen',side_effect=TimeoutError('model timed out')):
    check('A model network timeout releases the reserved pilot credit',call('analyze','POST',{**body,'requestId':str(uuid.uuid4()),'question':'Timeout question'})[0]==503 and provider.balances[OWNER]==8)
+  # Decision Journal: optional answers saved beside a saved check (detailed rules: test_decision_journal_sql.js).
+  status,_,data=call('decision','POST',{'checkId':rid,'kind':'plan','answer':'wait','detail':{'evidence':['Show the final checkout total, including any taxes and fees.',' Show the final checkout total, including any taxes and fees. '],'note':' Waiting on renewal ','extra':'dropped'},'expectedUserId':OWNER})
+  check('A plan is saved beside its check, details trimmed, duplicates and unknown fields dropped',
+        status==200 and data['userId']==OWNER and data['checkId']==rid and provider.decision_calls[-1]['p_detail']=={'evidence':['Show the final checkout total, including any taxes and fees.'],'note':'Waiting on renewal'} and provider.decision_calls[-1]['p_user']==OWNER)
+  status,_,data=call('decision','POST',{'checkId':rid,'kind':'plan','answer':'buy'})
+  check('A second plan answer is refused with a clear message',status==409 and data['error']['code']=='already_answered')
+  status,_,data=call('decision','POST',{'checkId':rid,'kind':'opinion','answer':'confirmed','detail':{'note':'not kept'}})
+  check('The opinion is saved separately and carries no details',status==200 and provider.decision_calls[-1]['p_detail']=={} and [e['kind'] for e in data['events']]==['plan','opinion'])
+  n=len(provider.decision_calls)
+  for bad,why in [({'kind':'plan','answer':'sell'},'an answer outside the options'),({'kind':'mood','answer':'wait'},'an unknown question'),
+                  ({'kind':'plan','answer':'wait','detail':{'evidence':['x']*11}},'more than 10 evidence items'),({'kind':'plan','answer':'wait','detail':{'note':'x'*501}},'a note over 500 characters'),
+                  ({'kind':'plan','answer':'look_elsewhere','detail':{'considering':'x'*201}},'a long "considering"'),({'kind':'plan','answer':'use_owned','detail':{'tool':'x'*61}},'a long tool name'),
+                  ({'kind':'inventory','answer':'added','detail':{'tool':'  '}},'an empty tool name'),({'kind':'plan','answer':'wait','detail':['not','an','object']},'details that are not an object')]:
+   check('The journal refuses '+why+' before saving',call('decision','POST',{'checkId':rid,**bad})[0]==400)
+  check('Refused answers never reach the database',len(provider.decision_calls)==n)
+  key=str(uuid.uuid4());rows=len(provider.decisions)
+  first=call('decision','POST',{'checkId':rid,'kind':'action','answer':'not_yet','requestKey':key})
+  again=call('decision','POST',{'checkId':rid,'kind':'action','answer':'not_yet','requestKey':key})
+  check('A retried answer with the same request key is passed through and saved once',first[0]==again[0]==200 and provider.decision_calls[-1]['p_request']==key and len(provider.decisions)==rows+1)
+  check('A request key must be a valid id',call('decision','POST',{'checkId':rid,'kind':'action','answer':'not_yet','requestKey':'retry-1'})[0]==400)
+  n=len(provider.decision_calls)
+  check('A journal answer needs a valid check id',call('decision','POST',{'checkId':'nope','kind':'plan','answer':'buy'})[0]==400)
+  status,_,data=call('decision','POST',{'checkId':rid,'kind':'action','answer':'bought','expectedUserId':OTHER})
+  check('A journal answer for a different account than the cookie is refused before saving',status==409 and data['error']['code']=='account_changed' and len(provider.decision_calls)==n)
+  status,_,data=call('decision','POST',{'checkId':rid,'kind':'action','answer':'bought'},who='other')
+  check('Another account cannot answer for someone else\'s check',status==404 and data['error']['code']=='check_not_found')
+  check('Journal answers require sign-in',call('decision','POST',{'checkId':rid,'kind':'plan','answer':'buy'},who=False)[0]==401)
+  check('Journal answers from another address are refused',call('decision','POST',{'checkId':rid,'kind':'plan','answer':'buy'},extra={'Origin':'https://preview.example.test'})[0]==403)
+  check('Reading answers through the decision action is not allowed',call('decision')[0]==405)
+  status,_,data=call('history')
+  check('History returns the journal answers for the saved checks',status==200 and [d['kind'] for d in data['decisions']]==['plan','opinion','action'] and all(d['check_id']==rid for d in data['decisions']))
+  check('Another account sees no journal answers',call('history',who='other')[2]['decisions']==[])
+  provider.decisions_fail=True;status,_,data=call('history');provider.decisions_fail=False
+  check('If journal answers can\'t load (or the migration isn\'t applied), history still loads and the journal is hidden',status==200 and data['decisions'] is None and data['checks'])
+  with patch.object(pilot,'rpc',return_value={'status':'request_changed','events':[]}):
+   status,_,data=call('decision','POST',{'checkId':rid,'kind':'plan','answer':'wait','detail':{'note':'edited'},'requestKey':str(uuid.uuid4())})
+  check('An edited answer under a reused request key is reported, not shown as saved',status==409 and data['error']['code']=='already_answered' and 'change wasn’t saved' in data['error']['message'])
+  check('The fourth opinion answer is accepted',call('decision','POST',{'checkId':rid,'kind':'opinion','answer':'changed_terms'})[0] in (200,409) and provider.decision_calls[-1]['p_answer']=='changed_terms')
+  for code,status_name,want in [('purchase_not_recorded','purchase_not_recorded',409),('inventory_full','inventory_full',409)]:
+   with patch.object(pilot,'rpc',return_value={'status':status_name}):
+    status,_,data=call('decision','POST',{'checkId':rid,'kind':'inventory','answer':'added','detail':{'tool':'Cartwheel'}})
+   check('The journal explains '+code.replace('_',' '),status==want and data['error']['code']==code)
+  with patch.object(pilot,'rpc',return_value=None):
+   check('An unexpected database answer is reported as unavailable, not as saved',call('decision','POST',{'checkId':rid,'kind':'plan','answer':'buy'})[0]==503)
   call('history','DELETE',{'id':rid});check('Owner can delete own saved check',rid not in provider.history and provider.balances[OWNER]==8)
   # Ad checks stay free but are capped in the database, per user per hour and for everyone per day (finding 11).
   ad_body={'image':image}

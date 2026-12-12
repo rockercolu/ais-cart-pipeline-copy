@@ -2,6 +2,8 @@
 const $=id=>document.getElementById(id);
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let setup=null,account=null,revision=0,inventory=[],history=[],creditEvents=null;
+// Decision Journal answers by saved check id; null when they can't be loaded, so the journal stays hidden.
+let decisionEvents=null,currentJournal=null;
 // A password reset link returns here with a short-lived recovery token in the address fragment. Take it out of the
 // address bar straight away, so it isn't left in the browser history or shared by copying the link.
 let recovery=(()=>{
@@ -36,7 +38,7 @@ const SIGNED_OUT=['sign_in_required','session_expired','invalid_identity'];
 function accountLost(error){
  if(!account)return;
  const was=account.user?.email||'the previous account';
- sessionRun++;account=null;inventory=[];history=[];creditEvents=null;renderRun++;
+ sessionRun++;account=null;inventory=[];history=[];creditEvents=null;decisionEvents=null;currentJournal=null;renderRun++;
  $('tools').value='';$('answer').textContent='';renderHistory();renderCredits();showAccount();
  if(error.code==='account_changed'){
   message('Nothing was changed. This page was showing '+was+', but a different account is signed in in another tab. Loading that account now.');
@@ -90,7 +92,7 @@ async function refresh(retried=false){
   // Credit history is extra detail: if it can't load, the rest of the account still does.
   let ledger=null;try{ledger=await api('credits');}catch{}
   if(run!==sessionRun||seq!==refreshSeq)return;
-  account=session;inventory=saved.tools;revision=saved.revision;$('tools').value=inventory.join('\n');history=recent.checks;renderHistory();
+  account=session;inventory=saved.tools;revision=saved.revision;$('tools').value=inventory.join('\n');history=recent.checks;decisionEvents=groupDecisions(recent.decisions);renderHistory();mountJournal();
   creditEvents=ledger&&ledger.userId===session.user?.id?ledger.events:null;renderCredits();}
  catch(error){if(run!==sessionRun||seq!==refreshSeq)return;if(error.status!==401)message(error.message);account=null;}
  showAccount();
@@ -122,7 +124,7 @@ $('resetForm').onsubmit=async event=>{
  }finally{$('saveNewPassword').disabled=$('newPassword').disabled=!recovery;}
 };
 function clearAccountBrowserTools(){try{if(localStorage.getItem('aiscart-owned-tools-owner')){localStorage.setItem('aiscart-owned-tools','[]');localStorage.setItem('aiscart-owned-tools-owner','');}}catch{}}
-$('logout').onclick=async()=>{sessionRun++;try{await api('logout','POST',{});clearAccountBrowserTools();account=null;history=[];renderRun++;$('history').textContent='';$('answer').textContent='';$('tools').value='';$('preview').hidden=true;$('screenshot').value='';pendingCheck=null;showAccount();message('Signed out.');}catch(error){message(error.message);}};
+$('logout').onclick=async()=>{sessionRun++;try{await api('logout','POST',{});clearAccountBrowserTools();account=null;history=[];decisionEvents=null;currentJournal=null;renderRun++;$('history').textContent='';$('answer').textContent='';$('tools').value='';$('preview').hidden=true;$('screenshot').value='';pendingCheck=null;showAccount();message('Signed out.');}catch(error){message(error.message);}};
 $('saveTools').onclick=async()=>{try{const tools=[...new Set($('tools').value.split('\n').map(x=>x.trim()).filter(Boolean))];const uid=account?.user?.id;const saved=await api('inventory','PUT',{tools,revision,expectedUserId:uid});if(!uid||saved.userId!==uid||account?.user?.id!==uid){message('Your account changed while saving, so this page was not updated. Refresh to see the right tools.');return;}inventory=saved.tools;revision=saved.revision;message('Tools saved to your account.');}catch(error){message(error.message+' Refresh account to load the latest saved inventory.');}};
 $('importTools').onclick=()=>{try{const owner=localStorage.getItem('aiscart-owned-tools-owner')||'';if(owner&&owner!==account?.user?.id){message('The tool list in this browser belongs to another account, so it was not copied.');return;}$('tools').value=JSON.parse(localStorage.getItem('aiscart-owned-tools')||'[]').filter(x=>typeof x==='string').join('\n');message('Tools copied into the form. Press Save tools to add them to this account.');}catch{message('No readable inventory was found in this browser.');}};
 $('checkout').onclick=async()=>{
@@ -146,6 +148,13 @@ function checkoutSummary(result){
  }
  const known=rows.length?`<section><h3>What we could read</h3><ul>${rows.join('')}</ul><p class="hint">These are displayed offer prices and terms, not a confirmed checkout total.</p></section>`:'';
  if(result.verdict?.decision!=='WAIT')return known;
+ return known+`<section><h3>What to show next</h3><ul>${nextSteps(result).map(x=>`<li>${esc(x)}</li>`).join('')}</ul></section>`;
+}
+const NEXT_FALLBACK='Show the terms flagged below, or verify them with the seller before paying.';
+// What a WAIT result still needs, in plain words. Also the starting list for "What would help you decide?".
+function nextSteps(result){
+ const facts=result.facts||{};
+ if(result.verdict?.decision!=='WAIT')return [];
  const next=[];
  if(!(facts.line_items||[]).some(item=>readableFact(item.line_total)))next.push('Capture the price and billing terms together in one photo.');
  if(!readableFact(facts.total_due_now))next.push('Show the final checkout total, including any taxes and fees.');
@@ -155,28 +164,182 @@ function checkoutSummary(result){
  if(recurring&&(!readableFact(facts.renewal_terms)||renewalFailed))next.push('For a subscription, show the renewal price and billing frequency. For a one-time purchase, show that it does not renew.');
  if(flagHold.includes('totals_do_not_add_up'))next.push('Show the items, discounts, taxes and total together so they can be added up.');
  if((facts.uncertainty_flags||[]).includes('text_cut_off'))next.push('Include the full terms in the frame. If text is washed out, retake the photo with less glare and check that the small print is readable.');
- if(!next.length)next.push('Show the terms flagged below, or verify them with the seller before paying.');
- return known+`<section><h3>What to show next</h3><ul>${next.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></section>`;
+ if(!next.length)next.push(NEXT_FALLBACK);
+ return next;
 }
-function render(result){
+// Decision Journal, manual version. Each answer is optional and saved on its own, beside the saved check:
+// the plan and the opinion right after the result; the follow-up and the inventory confirmation later, when the
+// check is opened from history. Skipping a question saves nothing.
+const PLAN_OPTIONS=[['wait','Wait for more information'],['look_elsewhere','Look at other options'],['use_owned','Use something I already own'],['buy','Buy it']];
+const OPINION_OPTIONS=[['changed_mind','Yes, it changed my mind'],['changed_terms','It changed how I’ll buy it (plan, billing period or amount)'],['confirmed','No, it confirmed my decision'],['still_deciding','I’m still deciding']];
+const ACTION_OPTIONS=[['bought','Yes, I bought it'],['not_yet','Not yet'],['decided_not','No, I decided not to']];
+const optionLabel=(options,answer)=>(options.find(o=>o[0]===answer)||[answer,answer])[1];
+function groupDecisions(rows){
+ if(!Array.isArray(rows))return null;
+ const out={};for(const row of rows){(out[row.check_id]=out[row.check_id]||[]).push(row);}return out;
+}
+function purchaseName(result){
+ const facts=result?.facts||{};
+ return readableFact(facts.merchant)||readableFact((facts.line_items||[])[0]?.name)||'';
+}
+function evidenceOptions(result){
+ const fromWait=nextSteps(result).filter(x=>x!==NEXT_FALLBACK);
+ const checks=(result?.verdict?.check_before_buying||[]).map(x=>purchaseInstruction(x));
+ return [...new Set([...fromWait,...checks].map(x=>String(x).trim()).filter(Boolean))].slice(0,10);
+}
+const savedOn=row=>new Date(row.created_at).toLocaleDateString();
+function choiceButtons(question,options){
+ return `<div class="choices">${options.map(([value,label])=>`<button type="button" class="secondary" data-choice="${question}" data-answer="${value}" aria-pressed="false">${esc(label)}</button>`).join('')}</div>`;
+}
+function planSummary(row){
+ const d=row.detail||{};
+ let extra='';
+ if(row.answer==='wait'&&(d.evidence||[]).length)extra=' Needed: '+d.evidence.join('; ')+'.';
+ if(row.answer==='wait'&&d.note)extra+=' Note: '+d.note;
+ if(row.answer==='look_elsewhere'&&d.considering)extra=' Considering: '+d.considering;
+ if(row.answer==='use_owned'&&d.tool)extra=' Using: '+d.tool;
+ return optionLabel(PLAN_OPTIONS,row.answer)+'.'+extra;
+}
+function journalHtml(checkId,result,events,opts={}){
+ if(!checkId||!Array.isArray(events))return '';
+ const name=purchaseName(result),it=name||'this';
+ const plan=events.find(e=>e.kind==='plan'),opinion=events.find(e=>e.kind==='opinion'),added=events.find(e=>e.kind==='inventory');
+ const actions=events.filter(e=>e.kind==='action'),last=actions[actions.length-1];
+ const parts=['<h3>Your decision</h3><p class="hint">Optional. Skip any question and nothing is saved.</p>'];
+ if(plan)parts.push(`<p class="saved"><strong>Your plan:</strong> ${esc(planSummary(plan))} <span class="when">Saved ${esc(savedOn(plan))}</span></p>`);
+ else{
+  const evidence=evidenceOptions(result);
+  const owned=inventory.length?`<label>Which one?<select data-field="tool"><option value="">Choose a tool (optional)</option>${inventory.map(t=>`<option>${esc(t)}</option>`).join('')}</select></label>`
+   :'<label>Which one? (optional)<input data-field="tool" maxlength="60"></label>';
+  parts.push(`<fieldset data-question="plan"><legend>What do you plan to do next?</legend>${choiceButtons('plan',PLAN_OPTIONS)}
+   <div data-follow="wait" hidden><p>What would help you decide?</p>${evidence.length?`<ul class="checklist">${evidence.map(x=>`<li><label><input type="checkbox" data-field="evidence" value="${esc(x)}"> ${esc(x)}</label></li>`).join('')}</ul>`:''}<label>Note (optional)<textarea data-field="note" maxlength="500" rows="2"></textarea></label></div>
+   <div data-follow="look_elsewhere" hidden><label>What are you considering? (optional)<input data-field="considering" maxlength="200"></label></div>
+   <div data-follow="use_owned" hidden>${owned}</div>
+   <button type="button" data-save="plan" disabled>Save my plan</button></fieldset>`);
+ }
+ if(opinion)parts.push(`<p class="saved"><strong>Did this second opinion change your mind?</strong> ${esc(optionLabel(OPINION_OPTIONS,opinion.answer))} <span class="when">Saved ${esc(savedOn(opinion))}</span></p>`);
+ else parts.push(`<fieldset data-question="opinion"><legend>Did this second opinion change your mind?</legend>${choiceButtons('opinion',OPINION_OPTIONS)}<button type="button" data-save="opinion" disabled>Save my answer</button></fieldset>`);
+ if(opts.followUp){
+  if(last&&last.answer!=='not_yet')parts.push(`<p class="saved"><strong>Did you buy ${esc(it)}?</strong> ${esc(optionLabel(ACTION_OPTIONS,last.answer))} <span class="when">Saved ${esc(savedOn(last))}</span></p>`);
+  else parts.push(`<fieldset data-question="action"><legend>Did you buy ${esc(it)}?</legend>${last?`<p class="hint">You said not yet on ${esc(savedOn(last))}.</p>`:''}${choiceButtons('action',ACTION_OPTIONS)}<button type="button" data-save="action" disabled>Save follow-up</button></fieldset>`);
+  if(last?.answer==='bought'){
+   if(added)parts.push(`<p class="saved">${esc(added.detail?.tool||name)} ${added.detail?.already_owned?'was already in':'was added to'} your owned tools. <span class="when">${esc(savedOn(added))}</span></p>`);
+   else if(!opts.dismissedInventory)parts.push(`<fieldset data-question="inventory"><legend>Add ${esc(it)} to your owned tools?</legend><label>Tool name<input data-field="tool" maxlength="60" value="${esc(name)}"></label><div class="buttons"><button type="button" data-save="inventory">Add to my tools</button><button type="button" class="secondary" data-dismiss="inventory">Not now</button></div></fieldset>`);
+  }
+ }
+ parts.push('<p class="hint" data-journal-status role="status"></p>');
+ return `<section class="journal">${parts.join('')}</section>`;
+}
+function journalRequest(box,question){
+ const set=box.querySelector(`[data-question="${question}"]`);
+ const answer=question==='inventory'?'added':set?.querySelector('[aria-pressed="true"]')?.dataset.answer;
+ if(!answer)return null;
+ const detail={};
+ if(question==='plan'){
+  const area=set.querySelector(`[data-follow="${answer}"]`);
+  if(answer==='wait'){detail.evidence=[...area.querySelectorAll('[data-field="evidence"]:checked')].map(x=>x.value);const note=area.querySelector('[data-field="note"]').value.trim();if(note)detail.note=note;}
+  if(answer==='look_elsewhere'){const v=area.querySelector('[data-field="considering"]').value.trim();if(v)detail.considering=v;}
+  if(answer==='use_owned'){const v=area.querySelector('[data-field="tool"]').value.trim();if(v)detail.tool=v;}
+ }
+ if(question==='inventory'){const v=set.querySelector('[data-field="tool"]').value.trim();if(!v)return null;detail.tool=v;}
+ return {kind:question,answer,detail};
+}
+const journalKeys={};
+// Saving one question redraws the journal. Keep what was chosen or typed in the questions not yet saved, for the
+// same check only, so an unsaved answer is never wiped and mistaken for a skipped question.
+function journalDraft(box){
+ const draft={};
+ box.querySelectorAll('fieldset[data-question]').forEach(set=>{
+  const fields={};
+  set.querySelectorAll('[data-field]').forEach(el=>{
+   if(el.type==='checkbox'){(fields[el.dataset.field]=fields[el.dataset.field]||[]);if(el.checked)fields[el.dataset.field].push(el.value);}
+   else fields[el.dataset.field]=el.value;
+  });
+  draft[set.dataset.question]={answer:set.querySelector('[aria-pressed="true"]')?.dataset.answer||'',fields};
+ });
+ return draft;
+}
+function applyJournalDraft(box,draft){
+ box.querySelectorAll('fieldset[data-question]').forEach(set=>{
+  const saved=draft[set.dataset.question];if(!saved)return;
+  if(saved.answer){
+   const button=[...set.querySelectorAll('[data-choice]')].find(b=>b.dataset.answer===saved.answer);
+   if(button){
+    set.querySelectorAll('[data-choice]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
+    set.querySelectorAll('[data-follow]').forEach(area=>area.hidden=area.dataset.follow!==saved.answer);
+    const save=set.querySelector('[data-save]');if(save)save.disabled=false;
+   }
+  }
+  set.querySelectorAll('[data-field]').forEach(el=>{
+   const value=saved.fields[el.dataset.field];if(value===undefined)return;
+   if(el.type==='checkbox')el.checked=Array.isArray(value)&&value.includes(el.value);
+   else el.value=value;
+  });
+ });
+}
+function mountJournal(){
+ const box=$('journal');if(!box||!currentJournal)return;
+ const {checkId,result,opts}=currentJournal;
+ const draft=box.dataset.check===checkId?journalDraft(box):{};
+ box.dataset.check=checkId;
+ box.innerHTML=decisionEvents?journalHtml(checkId,result,decisionEvents[checkId]||[],opts):'';
+ applyJournalDraft(box,draft);
+ box.querySelectorAll('[data-choice]').forEach(button=>button.onclick=()=>{
+  const set=button.closest('fieldset');
+  set.querySelectorAll('[data-choice]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
+  set.querySelectorAll('[data-follow]').forEach(area=>area.hidden=area.dataset.follow!==button.dataset.answer);
+  set.querySelector('[data-save]').disabled=false;
+ });
+ box.querySelectorAll('[data-dismiss]').forEach(button=>button.onclick=()=>{currentJournal.opts={...opts,dismissedInventory:true};mountJournal();});
+ box.querySelectorAll('[data-save]').forEach(button=>button.onclick=async()=>{
+  const request=journalRequest(box,button.dataset.save);const status=box.querySelector('[data-journal-status]');
+  if(!request){status.textContent=button.dataset.save==='inventory'?'Enter a tool name first.':'Choose an answer first.';return;}
+  const uid=account?.user?.id,run=renderRun;button.disabled=true;
+  // One key per exact answer until it saves, so a retry after a lost response can't save it twice. An edited answer
+  // (a changed note, say) gets a new key: it is a different answer, not a retry of the first.
+  const keyFor=checkId+':'+JSON.stringify(request);
+  const requestKey=journalKeys[keyFor]||(journalKeys[keyFor]=crypto.randomUUID());
+  try{
+   const saved=await api('decision','POST',{checkId,...request,requestKey,expectedUserId:uid});
+   delete journalKeys[keyFor];
+   if(saved.userId!==uid||account?.user?.id!==uid){message('Your account changed while saving, so this page was not updated. Refresh to see the right account.');return;}
+   if(decisionEvents)decisionEvents[checkId]=saved.events;
+   if(request.kind==='inventory')await refresh();   // the tool list changed on the server
+   if(run===renderRun&&currentJournal?.checkId===checkId){mountJournal();renderHistory();}
+  }catch(error){
+   button.disabled=false;
+   if(error.code==='already_answered'||error.code==='check_not_found'){await refresh();}
+   const now=$('journal')?.querySelector('[data-journal-status]');if(now)now.textContent=error.message;
+  }
+ });
+}
+function journalStatus(item){
+ if(!decisionEvents)return '';
+ const events=decisionEvents[item.id]||[],plan=events.find(e=>e.kind==='plan'),actions=events.filter(e=>e.kind==='action'),last=actions[actions.length-1];
+ const bits=[];if(plan)bits.push('Plan: '+optionLabel(PLAN_OPTIONS,plan.answer));
+ bits.push(last&&last.answer!=='not_yet'?'Follow-up: '+optionLabel(ACTION_OPTIONS,last.answer):'Follow-up: open the result to answer');
+ return `<p class="hint">${esc(bits.join(' · '))}</p>`;
+}
+function render(result,checkId,opts={}){
  const run=++renderRun;
  const v=result.verdict;
  $('answer').innerHTML=`<p class="decision">${esc({TRIAL:'TEST',REJECT:"DON’T BUY"}[v.decision]||v.decision)}</p><h2>${esc(v.headline)}</h2><p><strong>Due today:</strong> ${esc(result.facts?.total_due_now?.value||'Not shown')}</p>
- ${checkoutSummary(result)}<ul>${(v.check_before_buying||[]).map(x=>`<li>${esc(purchaseInstruction(x))}</li>`).join('')}</ul><div id="ownedOptions"></div><details><summary>View evidence</summary><pre id="facts"></pre></details>`;
+ ${checkoutSummary(result)}<ul>${(v.check_before_buying||[]).map(x=>`<li>${esc(purchaseInstruction(x))}</li>`).join('')}</ul><div id="ownedOptions"></div><div id="journal"></div><details><summary>View evidence</summary><pre id="facts"></pre></details>`;
  $('facts').textContent=JSON.stringify({facts:result.facts,checks:result.checks,verdict_checks:result.verdict_checks},null,2);
+ currentJournal=checkId?{checkId,result,opts}:null;mountJournal();
  fetch('/api/recommend',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pipeline:result,ownedTools:inventory})}).then(r=>r.json()).then(data=>{
   const box=$('ownedOptions');if(!box||run!==renderRun)return;
   box.textContent=data.ownedRecommendation?`You already have ${data.ownedRecommendation.toolName}.`:data.recommendation?`Related tool: ${data.recommendation.toolName}. See the existing tester for the full editorial comparison.`:'No tool in our editorial library matches this purchase.';
  }).catch(()=>{});
 }
 function renderHistory(){
- $('history').innerHTML=history.length?history.map((item,i)=>`<article class="historyItem"><strong>${esc(item.result.verdict?.decision)} · ${esc(item.question)}</strong><p class="hint">${esc(new Date(item.created_at).toLocaleString())}</p><button class="secondary" data-open="${i}">Open result</button><button class="secondary" data-delete="${i}">Delete saved check</button></article>`).join(''):'<p>No saved checks yet. A completed check appears here automatically.</p>';
- document.querySelectorAll('[data-open]').forEach(button=>button.onclick=()=>{render(history[Number(button.dataset.open)].result);$('answer').scrollIntoView({block:'start'});});
+ $('history').innerHTML=history.length?history.map((item,i)=>`<article class="historyItem"><strong>${esc(item.result.verdict?.decision)} · ${esc(item.question)}</strong><p class="hint">${esc(new Date(item.created_at).toLocaleString())}</p>${journalStatus(item)}<button class="secondary" data-open="${i}">Open result</button><button class="secondary" data-delete="${i}">Delete saved check</button></article>`).join(''):'<p>No saved checks yet. A completed check appears here automatically.</p>';
+ document.querySelectorAll('[data-open]').forEach(button=>button.onclick=()=>{{const item=history[Number(button.dataset.open)];render(item.result,item.id,{followUp:true});}$('answer').scrollIntoView({block:'start'});});
  document.querySelectorAll('[data-delete]').forEach(button=>button.onclick=async()=>{if(!confirm('Delete this saved check? Credits are not changed.'))return;try{await api('history','DELETE',{id:history[Number(button.dataset.delete)].id,expectedUserId:account?.user?.id});await refresh();}catch(error){message(error.message);}});
 }
 const upload=$('screenshot'),dropzone=$('dropzone');
 function uploadChanged(){
- pendingCheck=null;$('answer').textContent='';renderRun++;
+ pendingCheck=null;$('answer').textContent='';currentJournal=null;renderRun++;
  const file=upload.files[0];
  if(!file){$('preview').hidden=true;$('preview').removeAttribute('src');return;}
  if(!['image/png','image/jpeg','image/webp','image/gif'].includes(file.type)||file.size>3000000){
@@ -211,7 +374,7 @@ function showRepeatWarning(error){
  const matching=history.filter(item=>item.question===$('question').value);
  const previous=matching[0];
  $('answer').innerHTML=`<div class="duplicate" role="status"><p><strong>You've checked this screenshot and question in the last 24 hours.</strong> No additional credit was used.</p><p>Would you like to review a saved check or spend one credit to check again?</p><div class="row">${previous?'<button class="secondary" id="openPrevious" type="button">Open recent saved result</button>':''}<button class="secondary" id="cancelRepeat" type="button">Keep my credits</button><button id="checkAgain" type="button">Check again (uses 1 credit)</button></div></div>`;
- if(previous)$('openPrevious').onclick=()=>{render(previous.result);$('answer').scrollIntoView({block:'start'});};
+ if(previous)$('openPrevious').onclick=()=>{render(previous.result,previous.id,{followUp:true});$('answer').scrollIntoView({block:'start'});};
  $('cancelRepeat').onclick=()=>{$('answer').textContent='Repeat check cancelled. No additional credit was used.';pendingCheck=null;};
  $('checkAgain').onclick=()=>submitCheck(true);
 }
@@ -226,7 +389,7 @@ async function submitCheck(confirmRepeat){
   const result=await api('analyze','POST',{requestId,image,question:$('question').value,expectedUserId:checkUser,...(confirmRepeat?{confirmRepeat:true}:{})});
   if(sessionAtStart!==sessionRun)return;pendingCheck=null;
   if(account?.user?.id!==checkUser){message('Your account changed while this check was running. It was saved to the account that started it.');await refresh();return;}
-  render(result);await refresh();
+  render(result,requestId);await refresh();
  }catch(error){
   if(error.status===409&&error.code==='repeat_confirmation_required'){
    await refresh();if(sessionAtStart===sessionRun)showRepeatWarning(error);
